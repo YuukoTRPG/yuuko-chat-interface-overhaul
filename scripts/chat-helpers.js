@@ -169,46 +169,13 @@ export function getChatContextOptions() {
                 const element = li instanceof jQuery ? li[0] : li;
                 const message = game.messages.get(element.dataset.messageId);
 
-                // 1. 基本權限檢查：只有作者或 GM 能編輯
-                if (!message?.canUserModify(game.user, "update")) return false;
-
-                // v13 已移除 CHAT_MESSAGE_TYPES；使用文件的衍生屬性判斷。
-                if (message.isRoll || message.rolls?.length > 0) return false;
-
-                // 3. 內容檢查：避免編輯到內容為空的純系統訊息 (完全由 Flags/Template 渲染的)
-                // 如果 content 不存在或 trim 後為空字串，視為不可編輯
-                if (!message.content || message.content.trim().length === 0) return false;
-
-                // 4. DOM 特徵黑名單檢查：
-                // 如果訊息 HTML 內部包含以下任何一個 Class，視為某種發言訊息以外的訊息，禁止編輯
-                const systemUISelectors = [
-                    ".dice-roll",     // 核心擲骰結構
-                    ".roll",          // 核心擲骰結構2
-                    ".chat-card",     // 核心與系統卡片 (D&D 5e, PF2e 等物品/法術卡)
-                    ".card-draw",     // 牌庫抽牌
-                    ".table-draw",    // 骰表結果
-                    ".content-link",  // 內容連結
-                    ".roll-card",     // 第三方模組常見樣式
-                    ".roll-result",   // 第三方模組常見樣式 
-                    ".dice-result",   // 第三方模組常見樣式 
-                    ".dice-total",    // 第三方模組常見樣式 
-                    ".inline-roll",   // 插入擲骰
-                    ".item-card",     // 通用物品卡片樣式
-                    ".midi-chat-card" // Midi-QOL 自動化模組專用卡片
-                ];
-
-                // 使用 querySelector 檢查 element (li) 內部是否包含上述任何選擇器
-                // 只要命中一個，hasSystemUI 就會是 true
-                const hasSystemUI = systemUISelectors.some(selector => element.querySelector(selector));
-
-                // 當沒有以上特徵時，才允許編輯
-                return !hasSystemUI;
+                return canEditChatMessage(message, element);
             },
             callback: li => {
                 const element = li instanceof jQuery ? li[0] : li;
                 const message = game.messages.get(element.dataset.messageId);
                 // 啟動編輯器
-                new MessageEditor(message).render(true);
+                if (canEditChatMessage(message, element)) new MessageEditor(message).render(true);
             }
         },
         {
@@ -655,54 +622,6 @@ export function applyMessageTimestampDisplay(message, htmlElement, options = {})
  */
 
 /**
- * 在 Textarea 游標處插入 HTML 標籤
- * @param {HTMLTextAreaElement} textarea - 目標輸入框
- * @param {String} startTag - 起始標籤
- * @param {String} endTag - 結束標籤
- */
-export function insertTextFormat(textarea, startTag, endTag) {
-    if (!textarea) return;
-
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const text = textarea.value;
-
-    const selectedText = text.substring(start, end);
-    const beforeText = text.substring(0, start);
-    const afterText = text.substring(end);
-
-    textarea.value = beforeText + startTag + selectedText + endTag + afterText;
-    textarea.focus();
-
-    if (start === end) {
-        textarea.setSelectionRange(start + startTag.length, start + startTag.length);
-    } else {
-        textarea.setSelectionRange(start + startTag.length, end + startTag.length);
-    }
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-/**
- * 輸入框自動長高邏輯
- * @param {HTMLTextAreaElement} textarea - 目標輸入框
- * @param {Number} maxPixelHeight - 最大高度限制 (px)
- */
-export function autoResizeTextarea(textarea, maxPixelHeight) {
-    if (!textarea) return;
-
-    textarea.style.height = "auto";
-    const scrollHeight = textarea.scrollHeight;
-
-    if (scrollHeight > maxPixelHeight) {
-        textarea.style.height = `${maxPixelHeight}px`;
-        textarea.style.overflowY = "auto";
-    } else {
-        textarea.style.height = `${scrollHeight}px`;
-        textarea.style.overflowY = "hidden";
-    }
-}
-
-/**
  * 套用視窗背景樣式與使用者顏色
  * @param {HTMLElement} element - 視窗 DOM 元素
  * @param {User} user - 目前使用者物件
@@ -831,10 +750,10 @@ export function normalizeOocBubbleText(value, maxLength = 240) {
 const OOC_BUBBLE_SAFE_TEXT_ATTRIBUTES = new Set([
     "colspan", "datetime", "dir", "href", "lang", "rel", "rowspan", "scope", "target", "title"
 ]);
-const OOC_BUBBLE_SAFE_COLOR_STYLE = /^\s*color\s*:\s*#[0-9a-f]{6}\s*;?\s*$/i;
+const OOC_BUBBLE_SAFE_COLOR_STYLE = /^\s*(?:color\s*:\s*(?:#[0-9a-f]{6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\))|font-size\s*:\s*(?:0\.85|1\.2|1\.5|2)em)\s*$/i;
 
 /**
- * OOC 氣泡只接受低風險的文字屬性；唯一特許的 style 是 YCIO 色票產生的十六進位文字色。
+ * OOC 氣泡只接受低風險的文字屬性；僅允許 composer 的文字色及限定相對字級，不渲染 HTML。
  * @param {String} tagName - 小寫 HTML tag 名稱
  * @param {String} attributeName - 小寫 HTML attribute 名稱
  * @param {String} attributeValue - attribute 原始值
@@ -844,7 +763,8 @@ export function isSafeOocBubbleTextAttribute(tagName, attributeName, attributeVa
     if (OOC_BUBBLE_SAFE_TEXT_ATTRIBUTES.has(attributeName)) return true;
     return tagName === "span"
         && attributeName === "style"
-        && OOC_BUBBLE_SAFE_COLOR_STYLE.test(attributeValue);
+        && attributeValue.split(";").filter(part => part.trim()).length > 0
+        && attributeValue.split(";").filter(part => part.trim()).every(part => OOC_BUBBLE_SAFE_COLOR_STYLE.test(part));
 }
 
 /**
@@ -888,8 +808,8 @@ function isSafeImageSource(source) {
     if (!source || source === "__NO_AVATAR__") return false;
     try {
         const url = new URL(String(source), document.baseURI);
-        return ["http:", "https:", "blob:"].includes(url.protocol)
-            || (url.protocol === "data:" && /^data:image\//i.test(String(source)));
+        return ["http:", "https:"].includes(url.protocol)
+            || (url.protocol === "data:" && /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(String(source)));
     } catch (_error) {
         return false;
     }
@@ -989,4 +909,26 @@ export function getWhisperRecipientsWithoutRoute(message) {
     const scene = game.scenes.get(message.speaker.scene);
     return [...new Set(message.whisper ?? [])].map(id => game.users.get(id)).filter(user =>
         user && !user.isGM && (!scene || !scene.testUserPermission(user, CONST.DOCUMENT_OWNERSHIP_LEVELS.LIMITED)));
+}
+
+// Qualification evidence comes from the normal message renderer, never an editor preview.
+const editorEligibility = new WeakMap();
+const EDITOR_SYSTEM_SELECTORS = ".dice-roll,.roll,.chat-card,.card-draw,.table-draw,.content-link,.roll-card,.roll-result,.dice-result,.dice-total,.inline-roll,.item-card,.midi-chat-card";
+export function recordChatEditorEligibility(message, element, content, flags) {
+    // Keep only the qualification result, not every historical message's DOM tree.
+    editorEligibility.set(message, { blocked: !!element.querySelector(EDITOR_SYSTEM_SELECTORS), content, flags });
+}
+
+/** Reuse the original rendered-content exclusions; never enrich content to edit it. */
+export function canEditChatMessage(message, renderedElement) {
+    if (!message?.visible || !message.isContentVisible || !message.canUserModify(game.user, "update")) return false;
+    const evidence = editorEligibility.get(message);
+    if (evidence) {
+        if (evidence.content !== message.content || evidence.flags !== JSON.stringify(message.flags) || evidence.blocked) return false;
+    }
+    if (message.isRoll || message.rolls?.length || !message.content?.trim() || (!renderedElement && !evidence)) return false;
+    if (renderedElement?.querySelector(EDITOR_SYSTEM_SELECTORS)) return false;
+    const template = document.createElement("template"); template.innerHTML = message.content;
+    if (template.content.querySelector(EDITOR_SYSTEM_SELECTORS)) return false;
+    return true;
 }

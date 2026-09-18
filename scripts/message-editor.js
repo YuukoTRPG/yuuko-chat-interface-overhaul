@@ -1,96 +1,35 @@
-import { InlineAvatarPicker } from "./avatar-selector.js";
 import { MODULE_ID } from "./config.js";
+import { ChatComposer } from "./chat-composer.js";
+import { canEditChatMessage, parseInlineAvatars } from "./chat-helpers.js";
+const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applications.api;
+const label = key => game.i18n.localize(`YCIO.Composer.${key}`);
 
-const { ApplicationV2, HandlebarsApplicationMixin } = foundry.applications.api;
-
-function getEditorTextarea(target) {
-    return target.closest(".window-content")?.querySelector(".YCIO-chat-entry");
-}
-
-function insertTextFormat(textarea, startTag, endTag) {
-    if (!textarea) return;
-
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const selectedText = textarea.value.slice(start, end);
-
-    textarea.setRangeText(`${startTag}${selectedText}${endTag}`, start, end);
-    textarea.focus();
-
-    const selectionStart = start + startTag.length;
-    const selectionEnd = start === end ? selectionStart : end + startTag.length;
-    textarea.setSelectionRange(selectionStart, selectionEnd);
-}
-
-function isSafeImageSource(source) {
-    if (!source || source === "__NO_AVATAR__") return false;
-    try {
-        const url = new URL(String(source), document.baseURI);
-        return ["http:", "https:", "blob:"].includes(url.protocol)
-            || (url.protocol === "data:" && /^data:image\//i.test(String(source)));
-    } catch (_error) {
-        return false;
-    }
-}
-
-/**
- * ============================================
- * 訊息編輯器 (Message Editor)
- * ============================================
- * 提供右鍵編輯對話內容的功能視窗
- */
 export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     constructor(message) {
-        super({ window: { title: game.i18n.localize("YCIO.Editor.WindowTitle") } });
+        super({ id: `YCIO-message-editor-${message.id}-${foundry.utils.randomID()}`,
+            window: { title: game.i18n.localize("YCIO.Editor.WindowTitle") } });
         this.message = message;
         this._originalContent = message.content;
-        this._editorContent = null;
         this._saving = false;
-
-        // 讀取並還原視窗位置
-        const savedPos = game.settings.get(MODULE_ID, "messageEditorPosition");
-        if (savedPos && !foundry.utils.isEmpty(savedPos)) {
-            if (Number.isFinite(savedPos.left)) this.position.left = Math.max(1, savedPos.left);
-            if (Number.isFinite(savedPos.top)) this.position.top = Math.max(1, savedPos.top);
-            if (Number.isFinite(savedPos.width)) this.position.width = savedPos.width;
-            if (Number.isFinite(savedPos.height)) this.position.height = savedPos.height;
+        this._composer = new ChatComposer({ content: message.content,
+            onSubmit: event => this._save(event), targetDocument: () => this._getTargetDoc() });
+        const saved = game.settings.get(MODULE_ID, "messageEditorPosition");
+        if (saved) for (const key of ["left", "top", "width", "height"]) {
+            if (Number.isFinite(saved[key])) this.position[key] = Math.max(1, saved[key]);
         }
-
-        // 防抖動儲存視窗位置與大小
-        this._savePositionDebounced = foundry.utils.debounce((pos) => {
-            void game.settings.set(MODULE_ID, "messageEditorPosition", pos)
-                .catch(error => console.error("YCIO | 儲存編輯器位置失敗:", error));
+        this._savePositionDebounced = foundry.utils.debounce(pos => {
+            void game.settings.set(MODULE_ID, "messageEditorPosition", pos).catch(console.error);
         }, 500);
     }
-
     static DEFAULT_OPTIONS = {
-        id: "YCIO-message-editor",
-        classes: ["YCIO-message-editor"],
-        tag: "form",
-        window: {
-            icon: "fas fa-edit",
-            resizable: true,
-            width: 400,
-            height: "auto"
-        },
-        position: { width: 400, height: 300 },
+        classes: ["YCIO-message-editor"], tag: "form",
+        window: { icon: "fas fa-edit", resizable: true }, position: { width: 520, height: "auto" },
         actions: {
-            formatBold: MessageEditor.onFormatBold,
-            formatItalic: MessageEditor.onFormatItalic,
-            formatStrikethrough: MessageEditor.onFormatStrikethrough,
-            applyTextColor: MessageEditor.onApplyTextColor,
-
-            // 專屬邏輯
-            formatInlineAvatar: MessageEditor.onFormatInlineAvatar,
-            updateMessage: MessageEditor.onUpdateMessage,
-            cancel: MessageEditor.onCancel
+            cancel: MessageEditor.onCancel,
+            reloadMessage: MessageEditor.onReload
         }
     };
-
-    static PARTS = {
-        form: { template: "modules/yuuko-chat-interface-overhaul/templates/chat-editor.hbs" }
-    };
-
+    static PARTS = { form: { template: "modules/yuuko-chat-interface-overhaul/templates/chat-editor.hbs" } };
     setPosition(position = {}) {
         const result = super.setPosition(position);
         if (this._savePositionDebounced && this.position) {
@@ -99,129 +38,25 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
         }
         return result;
     }
-
-    async _prepareContext(_options) {
-        // 先執行還原，讓編輯器顯示 [[標籤]]
-        const restoredContent = this._restoreInlineAvatars(this._originalContent);
-        this._editorContent = restoredContent;
-        return {
-            originalContent: restoredContent
-        };
+    _eligible(message) {
+        return canEditChatMessage(message);
     }
-
-    /**
-     * 渲染後的邏輯
-     */
+    async render(options, extra) {
+        if (!this.rendered && !this._eligible(game.messages.get(this.message.id))) {
+            ui.notifications.warn(label("Unavailable")); return this;
+        }
+        const closeGeneration = this._closeGeneration ?? 0;
+        await this._composer.settled();
+        if ((this._closeGeneration ?? 0) !== closeGeneration) return this;
+        return super.render(options, extra);
+    }
+    async _prepareContext() { return {}; }
     _onRender(context, options) {
         super._onRender(context, options);
-
-        // 讀取儲存在設定中的「上次使用的文字顏色」
-        const savedColor = game.settings.get(MODULE_ID, "lastUsedTextColor");
-
-        // 找到編輯器視窗內的顏色選擇器，this.element 在 ApplicationV2 中是 HTML 元素本身
-        const colorPicker = this.element.querySelector(".YCIO-chat-text-color-picker, #chat-text-color-picker");
-
-        // 如果找到了，就套用共用 class 與記憶顏色
-        if (colorPicker) {
-            colorPicker.classList.add("YCIO-chat-text-color-picker");
-            if (savedColor) colorPicker.value = savedColor;
-        }
+        this._composer.mount(this.element.querySelector("[data-composer-host]"));
+        this._composer.bindSubmit(this.element.querySelector("[data-editor-save]"), event => this._save(event));
+        this.element.addEventListener("submit", event => event.preventDefault(), { signal: this._composer.abort.signal });
     }
-
-    /**
-     * 還原邏輯：將 HTML 圖片轉回 [[標籤]]
-     * @param {string} content - 含有 HTML 圖片的訊息內容
-     * @returns {string} 轉換成標籤的文字
-     */
-    _restoreInlineAvatars(content) {
-        const template = document.createElement("template");
-        template.innerHTML = String(content ?? "");
-
-        template.content.querySelectorAll("img.YCIO-inline-emote").forEach(image => {
-            const label = image.getAttribute("alt") ?? "";
-            image.replaceWith(document.createTextNode(`[[${label}]]`));
-        });
-
-        return template.innerHTML;
-    }
-
-    /**
-     * 解析邏輯：將 [[標籤]] 轉為 HTML 圖片
-     * @param {string} content - 含有標籤的純文字內容
-     * @returns {string} 轉換成 HTML 圖片的內容
-     */
-    _parseInlineAvatars(content) {
-        // 取得這則訊息原本的發言者 (Actor/User)
-        const targetDoc = this._getTargetDoc();
-        if (!targetDoc) return content;
-
-        const avatarList = targetDoc.getFlag(MODULE_ID, "avatarList") || [];
-        if (!Array.isArray(avatarList) || avatarList.length === 0) return content;
-
-        const avatarsByLabel = new Map();
-        for (const avatar of avatarList) {
-            if (avatar?.label && isSafeImageSource(avatar.src) && !avatarsByLabel.has(avatar.label)) {
-                avatarsByLabel.set(avatar.label, avatar);
-            }
-        }
-        const source = String(content ?? "");
-        if (![...avatarsByLabel.keys()].some(label => label && source.includes(`[[${label}]]`))) return content;
-        const template = document.createElement("template");
-        template.innerHTML = source;
-        const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
-        const textNodes = [];
-        let replaced = false;
-
-        while (walker.nextNode()) textNodes.push(walker.currentNode);
-
-        textNodes.forEach(textNode => {
-            if (textNode.parentElement?.closest("script, style, code, pre")) return;
-            const text = textNode.textContent;
-            const markers = [];
-            let markerStart = text.indexOf("[[");
-
-            while (markerStart >= 0) {
-                const markerEnd = text.indexOf("]]", markerStart + 2);
-                if (markerEnd < 0) break;
-                markers.push({
-                    start: markerStart,
-                    end: markerEnd + 2,
-                    label: text.slice(markerStart + 2, markerEnd)
-                });
-                markerStart = text.indexOf("[[", markerEnd + 2);
-            }
-
-            if (!markers.some(marker => avatarsByLabel.has(marker.label))) return;
-
-            const fragment = document.createDocumentFragment();
-            let offset = 0;
-
-            markers.forEach(marker => {
-                const avatar = avatarsByLabel.get(marker.label);
-                if (!avatar) return;
-
-                fragment.append(document.createTextNode(text.slice(offset, marker.start)));
-
-                const image = document.createElement("img");
-                image.setAttribute("src", avatar.src);
-                image.classList.add("YCIO-inline-emote");
-                image.setAttribute("alt", marker.label);
-                fragment.append(image);
-                offset = marker.end;
-                replaced = true;
-            });
-
-            fragment.append(document.createTextNode(text.slice(offset)));
-            textNode.replaceWith(fragment);
-        });
-
-        return replaced ? template.innerHTML : content;
-    }
-
-    /**
-     * 取得目標文件：判斷這則訊息是誰發的
-     * @returns {Actor|User} 作者的文件物件
-     */
     _getTargetDoc() {
         const message = this.message;
         let targetDoc = null;
@@ -242,102 +77,62 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
         return targetDoc;
     }
 
-    /**
-     * ============================================
-     * UI Actions 回應
-     * ============================================
-     */
 
-    static async onUpdateMessage(event, target) {
-        // 在 ApplicationV2 的 static action 中，this 指向的是應用程式實例 (app)
-        const app = this;
-        if (app._saving) return;
-
-        const form = target.closest("form");
-        const textarea = form?.querySelector("textarea");
-        if (!textarea) return;
-        const rawContent = textarea.value; // 保留原文前後空白與換行
-
-        // 未編輯時直接關閉，避免 DOM 正規化造成無意義更新。
-        if (rawContent === app._editorContent) {
-            app.close();
-            return;
+    async _save(event) {
+        if (this._saving) return false;
+        const snapshot = this._composer.snapshot(event);
+        if (!snapshot) return false;
+        const current = game.messages.get(this.message.id);
+        if (!current || current.content !== this._originalContent) {
+            ui.notifications.warn(game.i18n.localize("YCIO.Editor.Conflict")); return false;
         }
-
-        // 執行解析：[[標籤]] -> <img ...>
-        const finalContent = app._parseInlineAvatars(rawContent);
-
-        if (finalContent === app._originalContent) {
-            app.close();
-            return;
-        }
-
-        const currentMessage = game.messages.get(app.message.id);
-        if (!currentMessage || currentMessage.content !== app._originalContent) {
-            ui.notifications.warn(game.i18n.localize("YCIO.Editor.Conflict"));
-            return;
-        }
-
-        app._saving = true;
+        if (!this._eligible(current)) { ui.notifications.warn(label("Unavailable")); return false; }
+        if (!this._composer.dirty) { await this.close({ saved: true }); return true; }
+        if (snapshot.empty) { ui.notifications.warn(label("EmptyUpdate")); return false; }
+        const content = parseInlineAvatars(snapshot.content, this._getTargetDoc());
+        if (content === this._originalContent) { await this.close({ saved: true }); return true; }
+        this._saving = true; this._composer.setLocked(true);
+        this._submittedContent = content;
         try {
-            await currentMessage.update({ content: finalContent });
-            app.close();
+            const updated = await current.update({ content });
+            const actual = game.messages.get(current.id);
+            if (!updated || !actual || actual.content === this._originalContent) {
+                ui.notifications.warn(label("UpdateCancelled")); return false;
+            }
+            if (actual.content !== content) {
+                // Keep the submitted draft visible; reloading is an explicit user decision.
+                ui.notifications.warn(label("ServerChanged")); return false;
+            }
+            this._saving = false;
+            await this.close({ saved: true }); return true;
         } catch (error) {
-            console.error("YCIO | 更新訊息失敗", error);
-            ui.notifications.error(game.i18n.localize("YCIO.Editor.ErrorUpdate"));
-        } finally {
-            app._saving = false;
+            console.error("YCIO | Message update failed", error);
+            ui.notifications.error(game.i18n.localize("YCIO.Editor.ErrorUpdate")); return false;
+        } finally { this._saving = false; this._composer.setLocked(false); }
+    }
+    static onCancel() { return this.close(); }
+    static async onReload() {
+        if (this._saving) return;
+        const accepted = await DialogV2.confirm({ window: { title: label("Reload") },
+            content: `<p>${label("ReloadWarning")}</p>`, rejectClose: false });
+        if (!accepted || this._saving) return;
+        const current = game.messages.get(this.message.id);
+        if (!this._eligible(current)) { ui.notifications.warn(label("Unavailable")); return; }
+        this._originalContent = current.content; this.message = current;
+        this._composer.clear(current.content);
+    }
+    async close(options = {}) {
+        if (this._saving) { ui.notifications.warn(label("Saving")); return this; }
+        if (!options.saved && this._composer.dirty) {
+            const accepted = await DialogV2.confirm({ window: { title: label("Discard") },
+                content: `<p>${label("DiscardWarning")}</p>`, rejectClose: false });
+            if (!accepted || this._saving) return this;
         }
+        return super.close(options);
     }
-
-    static onCancel(event, target) {
-        this.close();
-    }
-
-    static onFormatBold(event, target) {
-        insertTextFormat(getEditorTextarea(target), "<b>", "</b>");
-    }
-
-    static onFormatItalic(event, target) {
-        insertTextFormat(getEditorTextarea(target), "<i>", "</i>");
-    }
-
-    static onFormatStrikethrough(event, target) {
-        insertTextFormat(getEditorTextarea(target), "<s>", "</s>");
-    }
-
-    static onApplyTextColor(event, target) {
-        const wrapper = target.closest(".window-content");
-        const picker = wrapper?.querySelector(".YCIO-chat-text-color-picker");
-        const textarea = wrapper?.querySelector(".YCIO-chat-entry");
-        if (picker && textarea) {
-            insertTextFormat(textarea, `<span style="color:${picker.value}">`, "</span>");
-        }
-    }
-
-    /**
-     * 編輯器專用的表符插入邏輯 
-     * @description 因為沒有下拉選單，改為讀取訊息原本的 speaker
-     */
-    static onFormatInlineAvatar(event, target) {
-        const app = this; // ApplicationV2 實例
-        const targetDoc = app._getTargetDoc(); //呼叫輔助方法
-
-        if (!targetDoc) return;
-
-        // 讀取列表 (與 FloatingChat 邏輯相同)
-        const rawList = targetDoc.getFlag(MODULE_ID, "avatarList") || [];
-        const validList = rawList.filter(a => a.label && a.label.trim() !== "");
-
-        if (validList.length === 0) {
-            ui.notifications.warn("YCIO.Warning.NoLabeledAvatars", { localize: true });
-            return;
-        }
-
-        const onPick = (label) => {
-            insertTextFormat(getEditorTextarea(target), `[[${label}]]`, "");
-        };
-
-        new InlineAvatarPicker(validList, onPick).render(true);
+    _onClose(options) {
+        this._closeGeneration = (this._closeGeneration ?? 0) + 1;
+        this._composer.destroy(); this._savePositionDebounced?.cancel?.();
+        return super._onClose(options);
     }
 }

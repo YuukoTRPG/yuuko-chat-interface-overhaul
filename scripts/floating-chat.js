@@ -7,13 +7,12 @@ import {
     UNAVAILABLE_SPEAKER_VALUE,
     prepareSpeakerList,
     getChatContextOptions,
+    recordChatEditorEligibility,
     enrichMessageHTML,
     resolveCurrentAvatar,
     getAvatarUrl,
     getSpeakerFromSelection,
     triggerRenderHooks,
-    insertTextFormat,
-    autoResizeTextarea,
     applyWindowStyles,
     shouldPlayNotification,
     getMessageRouteId,
@@ -30,6 +29,8 @@ import {
     generateAvatarTooltip
 } from "./chat-helpers.js";
 
+import { ChatComposer } from "./chat-composer.js";
+
 import { createPlainOOCMessage } from "./chat-send.js";
 
 import { FLAG_SCOPE, FLAG_KEY, MODULE_ID } from "./config.js"; // 打字狀態同步常數
@@ -39,7 +40,7 @@ import {
     partitionSceneChatTabs,
     setSceneChatTabCollapsedState
 } from "./chat-tab-collapse.js";
-import { AvatarSelector, InlineAvatarPicker } from "./avatar-selector.js"; // 頭像選擇器
+import { AvatarSelector } from "./avatar-selector.js"; // 頭像選擇器
 import { openChatExportDialog } from "./chat-exporter.js"; // 聊天記錄匯出
 import { AboutDialog } from "./about-dialog.js"; // 關於本模組對話框
 
@@ -212,13 +213,6 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
             toggleMinimize: FloatingChat.onToggleMinimize, // 最小化/還原
             toggleWait: FloatingChat.onToggleWait,       // 切換稍等一下
             toggleQuickRoll: FloatingChat.onToggleQuickRoll, // 快速擲骰
-
-            // 文字格式工具列 Actions
-            formatBold: FloatingChat.onFormatBold,
-            formatItalic: FloatingChat.onFormatItalic,
-            formatStrikethrough: FloatingChat.onFormatStrikethrough,
-            applyTextColor: FloatingChat.onApplyTextColor,
-            formatInlineAvatar: FloatingChat.onFormatInlineAvatar,
 
             // 右上按鈕 Action
             exportLog: FloatingChat.onExportLog,
@@ -458,8 +452,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         // --- 狀態暫存機制 ---
         // 嘗試讀取當前 DOM 中的輸入框內容 (如果視窗已經存在)
         // 為了防止局部渲染 "input" 區塊時，使用者打到一半的字被清空
-        const inputEl = this.element?.querySelector("#chat-message-input");
-        const draftContent = inputEl ? inputEl.value : (this._composerDraft ?? "");
+        const draftContent = this._composer?.content ?? this._composerDraft ?? "";
         this._composerDraft = draftContent;
 
         return {
@@ -481,6 +474,9 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * 覆寫 render 方法
      */
     async render(options, _options) {
+        const closeGeneration = this._closeGeneration ?? 0;
+        await this._composer?.settled();
+        if ((this._closeGeneration ?? 0) !== closeGeneration) return this;
         // 目的：在 DOM 被銷毀重繪之前，先快照當前的發言身分
         // 這能確保捕捉到使用者最後一眼看到的狀態
         // 如果視窗已經存在 DOM 中，嘗試抓取當前的選單值
@@ -703,36 +699,21 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
             // 重新計算 Tooltip 狀態
             this._updateAvatarBtnTooltip();
 
-            // 3. 顏色選擇器 (包含恢復記憶顏色)
-            const colorPicker = this.element.querySelector("#chat-text-color-picker");
-            if (colorPicker) {
-                const savedColor = game.settings.get(MODULE_ID, "lastUsedTextColor");
-                colorPicker.value = savedColor; // 重新填入記憶顏色
-
-                colorPicker.addEventListener("change", async (ev) => {
-                    const color = ev.target.value;
-                    await game.settings.set(MODULE_ID, "lastUsedTextColor", color);
-                });
-            }
-
-            // 4. 輸入框與發送按鈕
-            const input = this.element.querySelector("#chat-message-input");
-            const sendBtn = this.element.querySelector("#chat-send-btn");
-
-            if (input) {
-                this._restoreComposer(input);
-                input.addEventListener("keydown", this._onChatKeyDown.bind(this));
-                input.addEventListener("input", () => this._onComposerInput(input));
-                input.addEventListener("input", this._onTypingInput.bind(this));
-                input.addEventListener("dragover", this._onChatDragOver.bind(this));
-                input.addEventListener("drop", this._onChatDrop.bind(this));
-
-                // 如果有草稿內容，重新調整高度
-                if (input.value) this._adjustInputHeight(input);
-            }
-
-            if (sendBtn && input) {
-                sendBtn.addEventListener("click", () => this._sendComposer());
+            // One persistent state; remounting never restores an older render context.
+            const host = this.element.querySelector("[data-composer-host]");
+            if (host) {
+                this._composer ??= new ChatComposer({ content: this._composerDraft, commands: true,
+                    onChange: composer => this._onComposerInput(composer),
+                    onSubmit: event => this._sendComposer(event),
+                    onDrop: event => this._onChatDrop(event),
+                    targetDocument: () => {
+                        const value = this.element.querySelector("#chat-speaker-select")?.value ?? "ooc";
+                        const selection = getSpeakerFromSelection(value, this.activeTab);
+                        return selection.valid ? selection.actorDoc || selection.user : null;
+                    } });
+                this._composer.mount(host);
+                const send = this.element.querySelector("#chat-send-btn");
+                if (send) this._composer.bindSubmit(send, event => this._sendComposer(event));
             }
 
             // 5. 同步「請等一下」按鈕狀態
@@ -921,7 +902,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
 
                 // 權限、名稱或既有可見性欄位仍需完整同步內容與發言者。
                 if (impact.requiresFullRefresh) queueSceneRefresh();
-                // 單純收合 flag 只替換 tabs part，保留輸入 textarea 與 IME composition。
+                // 單純收合 flag 只替換 tabs part，保留 composer host 與 IME composition。
                 else if (impact.collapseChanged) queueTabsRefresh();
             });
         }
@@ -985,7 +966,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     /**
-     * 原地更新發話身分選單，避免背景事件重繪 input part 並替換 textarea。
+     * 原地更新發話身分選單，避免背景事件重繪 input part 並替換 composer host。
      */
     _refreshSpeakerSelect() {
         const speakerSelect = this.element?.querySelector("#chat-speaker-select");
@@ -1120,6 +1101,11 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     _onClose(options) {
+        this._closeGeneration = (this._closeGeneration ?? 0) + 1;
+        if (this._composer) {
+            this._composerDraft = this._composer.content;
+            this._composer.destroy();
+        }
         // An in-flight Core create still needs its nonce removed before cancellation.
         if (this._pendingSpeakerSelection) this._pendingSpeakerSelection.cancelled = true;
         this._clearOocBubble({ removeElement: true });
@@ -1240,6 +1226,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
                 if (renderedMessage === message) roots.add(html?.jquery ? html[0] : html);
             }) : null;
         let element;
+        const eligibilityContent = message.content, eligibilityFlags = JSON.stringify(message.flags);
         try {
             const rendered = await message.renderHTML();
             element = rendered instanceof jQuery ? rendered[0] : rendered;
@@ -1248,6 +1235,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         }
         enrichMessageHTML(message, element);
         if (!roots.has(element)) triggerRenderHooks(this, message, element);
+        recordChatEditorEligibility(message, element, eligibilityContent, eligibilityFlags);
         applyMessageTimestampDisplay(message, element, {
             mode: game.settings.get(MODULE_ID, "messageTimestampMode")
         });
@@ -2024,53 +2012,22 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * 處理 Enter 鍵發送
      * @param {Event} event - 鍵盤事件
      */
-    async _onChatKeyDown(event) {
-        if (event.key !== "Enter" || event.isComposing) return;
-
-        // 讀取設定：是否交換 Enter/Shift+Enter 的行為
-        // swapped=false (預設): Enter 送出, Shift+Enter 換行
-        // swapped=true:         Shift+Enter 送出, Enter 換行
-        const swapped = game.settings.get(MODULE_ID, "swapEnterShiftEnter");
-        const shouldSend = swapped ? event.shiftKey : !event.shiftKey;
-
-        if (shouldSend) {
-            event.preventDefault(); // 阻止換行
-            this._stopTypingBroadcast(); // 停止打字狀態
-
-            await this._sendComposer();
-        }
+    _onComposerInput(composer) {
+        this._composerDraft = composer.content;
+        this._composerRevision = composer.revision;
+        this._onTypingInput();
     }
 
-    /**
-     * 呼叫 FVTT 核心處理訊息 (支援 /r, /w 等指令)
-     * @param {string} content - 準備發送的內容
-     */
-    _onComposerInput(input) {
-        this._composerDraft = input.value;
-        this._composerRevision++;
-        this._adjustInputHeight(input);
-    }
-
-    _restoreComposer(input) {
-        // A render may have captured its context before the latest input event.
-        if (this._composerDraft !== undefined) input.value = this._composerDraft;
-    }
-
-    async _sendComposer() {
-        const input = this.element?.querySelector("#chat-message-input");
-        const content = input?.value ?? "";
-        if (!content.trim()) return false;
-        this._composerDraft = content;
-        const revision = this._composerRevision;
+    async _sendComposer(event) {
+        const snapshot = this._composer?.snapshot(event);
+        if (!snapshot || snapshot.empty || this._isSending) return false;
+        this._composerDraft = this._composer.content;
         this._stopTypingBroadcast();
-        const success = await this._processMessage(content);
-        const current = this.element?.querySelector("#chat-message-input");
-        if (success && current && this._composerRevision === revision && current.value === content) {
-            current.value = "";
-            this._composerDraft = "";
-            this._composerRevision++;
-            current.focus();
-            this._adjustInputHeight(current);
+        const success = await this._processMessage(snapshot.content);
+        if (success && this._composer.revision === snapshot.revision) {
+            this._composer.clear();
+            this._stopTypingBroadcast();
+            this._composer.focus();
         }
         return success;
     }
@@ -2178,25 +2135,6 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
     }
 
     /**
-     * 輸入框自動長高
-     * @param {HTMLElement} input - 輸入框元素
-     */
-    _adjustInputHeight(input) {
-        // 傳入最大高度 (視窗高度的一半)
-        const maxHeight = this.element.clientHeight * 0.5;
-        autoResizeTextarea(input, maxHeight);
-    }
-
-    /**
-     * 允許 Foundry 文件拖放到聊天輸入框。
-     * @param {DragEvent} event - 拖曳事件
-     */
-    _onChatDragOver(event) {
-        event.preventDefault();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    }
-
-    /**
      * 將拖放的 Foundry 文件轉為 @UUID 語法並插入輸入框。
      * @param {DragEvent} event - 放置事件
      */
@@ -2207,10 +2145,9 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         event.preventDefault();
         event.stopPropagation();
 
-        const input = event.currentTarget;
         const label = String(reference.name || "").replace(/[{}]/g, "").trim();
         const uuidText = label ? `@UUID[${reference.uuid}]{${label}}` : `@UUID[${reference.uuid}]`;
-        this._insertTextAtCursor(input, uuidText);
+        this._composer?.insertText(uuidText);
     }
 
     /**
@@ -2235,7 +2172,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
                     data = JSON.parse(raw);
                     break;
                 } catch (err) {
-                    // Plain text drops are left to the browser's default textarea handling.
+                    // Plain text drops are handled by the composer.
                 }
             }
         }
@@ -2252,96 +2189,6 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
             uuid,
             name: data?.name || data?.label || doc?.name || ""
         };
-    }
-
-    /**
-     * 在 textarea 游標或選取範圍插入文字。
-     * @param {HTMLTextAreaElement} input - 輸入框元素
-     * @param {string} text - 要插入的文字
-     */
-    _insertTextAtCursor(input, text) {
-        const start = input.selectionStart ?? input.value.length;
-        const end = input.selectionEnd ?? input.value.length;
-        const prefix = input.value.slice(0, start);
-        const suffix = input.value.slice(end);
-        const spacerBefore = prefix && !/\s$/.test(prefix) ? " " : "";
-        const spacerAfter = suffix && !/^\s/.test(suffix) ? " " : "";
-        const insertion = `${spacerBefore}${text}${spacerAfter}`;
-
-        input.value = `${prefix}${insertion}${suffix}`;
-        const cursor = start + insertion.length;
-        input.focus();
-        input.setSelectionRange(cursor, cursor);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-
-    /**
-     * ============================================
-     * 7. 格式工具列邏輯 (Formatting Toolbar)
-     * ============================================
-     */
-
-    static onFormatBold(event, target) {
-        const textarea = target.closest(".window-content")?.querySelector(".YCIO-chat-entry");
-        insertTextFormat(textarea, "<b>", "</b>");
-    }
-
-    static onFormatItalic(event, target) {
-        const textarea = target.closest(".window-content")?.querySelector(".YCIO-chat-entry");
-        insertTextFormat(textarea, "<i>", "</i>");
-    }
-
-    static onFormatStrikethrough(event, target) {
-        const textarea = target.closest(".window-content")?.querySelector(".YCIO-chat-entry");
-        insertTextFormat(textarea, "<s>", "</s>");
-    }
-
-    static onApplyTextColor(event, target) {
-        const wrapper = target.closest(".window-content");
-        const picker = wrapper?.querySelector("input[type=color]");
-        const textarea = wrapper?.querySelector(".YCIO-chat-entry");
-
-        if (picker && textarea) {
-            insertTextFormat(textarea, `<span style="color:${picker.value}">`, `</span>`);
-        }
-    }
-
-    /**
-     * 表符按鈕插入邏輯
-     */
-    static onFormatInlineAvatar(event, target) {
-        // 1. 取得 DOM 與發話身份
-        const wrapper = target.closest(".YCIO-floating-chat-window");
-        const speakerSelect = wrapper.querySelector("#chat-speaker-select");
-        const value = speakerSelect ? speakerSelect.value : "ooc";
-
-        // 使用 helper
-        const selection = getSpeakerFromSelection(value, this.activeTab);
-        const targetDoc = selection.valid ? (selection.actorDoc || selection.user) : null;
-
-        if (!targetDoc) {
-            ui.notifications.warn(game.i18n.localize("YCIO.Warning.NoAvailableSpeaker"));
-            return;
-        }
-
-        // 2. 讀取並過濾列表 (只顯示有註解的)
-        const rawList = targetDoc.getFlag(MODULE_ID, "avatarList") || [];
-        const validList = rawList.filter(a => a.label && a.label.trim() !== "");
-
-        // 3. 防呆：如果沒有可用的表情
-        if (validList.length === 0) {
-            ui.notifications.warn("YCIO.Warning.NoLabeledAvatars", { localize: true });
-            return;
-        }
-
-        // 4. 定義回呼函式：當玩家選了圖片後要做什麼
-        const onPick = (label) => {
-            const textarea = target.closest(".window-content")?.querySelector(".YCIO-chat-entry");
-            insertTextFormat(textarea, `[[${label}]]`, "");
-        };
-
-        // 5. 開啟視窗
-        new InlineAvatarPicker(validList, onPick).render(true);
     }
 
     /**

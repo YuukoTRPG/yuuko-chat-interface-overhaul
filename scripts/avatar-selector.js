@@ -431,10 +431,10 @@ export class InlineAvatarPicker extends HandlebarsApplicationMixin(ApplicationV2
         // 綁定點擊事件
         this.element.querySelectorAll(".picker-item").forEach(btn => {
             btn.addEventListener("click", (ev) => {
-                const label = btn.dataset.label;
+                const avatar = this.avatars[Number(btn.dataset.index)];
 
                 // 執行回呼 (插入文字)
-                if (this.callback) this.callback(label);
+                if (this.callback && avatar) this.callback({ src: avatar.src, alt: avatar.label });
 
                 // 關閉視窗
                 this.close();
