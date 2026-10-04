@@ -117,6 +117,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         // --- 未讀分頁狀態追蹤 (Unread Tabs Tracking) ---
         // 記錄當下有哪些分頁 (ooc 或 SceneID) 包含未讀訊息
         this._unreadTabs = new Set();
+        this._jumpUnreadTab = null; // 置底提示只屬於目前分頁，不沿用其他分頁的未讀狀態。
         this._collapsedTabsOpen = false;
         this._tabContextMenu = null;
         this._collapsedTabsClickOutside = null;
@@ -535,6 +536,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
 
         // --- B. 內容區 (Content) 事件綁定 ---
         if (parts.includes("content")) {
+            this._jumpUnreadTab = null;
             const log = this.element.querySelector("#custom-chat-log");
             if (log) {
                 if (!log.dataset.hooksBound) {
@@ -1714,6 +1716,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         }
 
         this.activeTab = tabId;
+        this._toggleJumpToBottomButton();
         if (tabId === "ooc") this._clearOocBubble({ removeElement: false });
         const generation = ++this._contentGeneration;
 
@@ -1748,6 +1751,8 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         } else {
             log.scrollTop = log.scrollHeight;
         }
+        this._jumpUnreadTab = null;
+        this._toggleJumpToBottomButton();
     }
 
     /**
@@ -1784,6 +1789,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * 供 Scroll 事件與 setInterval 呼叫
      */
     _toggleJumpToBottomButton() {
+        if (this._jumpUnreadTab !== this.activeTab) this._jumpUnreadTab = null;
         const log = this.element?.querySelector(".chat-scroll") || this.element?.querySelector("#custom-chat-log");
         const jumpBtn = this.element?.querySelector(".jump-to-bottom");
 
@@ -1800,9 +1806,12 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
                 jumpBtn.classList.add("visible");
             }
         } else if (distanceToBottom < THRESHOLD_HIDE) {
-            // 在底部：隱藏按鈕，並順便移除未讀狀態
-            jumpBtn.classList.remove("visible", "unread");
+            // 在底部：隱藏按鈕，並清除目前分頁的未讀提示。
+            this._jumpUnreadTab = null;
+            jumpBtn.classList.remove("visible");
         }
+        jumpBtn.classList.toggle("unread",
+            jumpBtn.classList.contains("visible") && this._jumpUnreadTab === this.activeTab);
     }
 
     /**
@@ -1866,11 +1875,11 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * 播放新訊息通知音效
      * @param {ChatMessage} message - 觸發通知的訊息
      */
-    _playNotification(message) {
+    async playNotification(message) {
         if (shouldPlayNotification(message)) {
             const soundPath = game.settings.get(MODULE_ID, "notificationSoundPath");
             try {
-                foundry.audio.AudioHelper.play({
+                await foundry.audio.AudioHelper.play({
                     src: soundPath,
                     volume: game.settings.get("core", "globalInterfaceVolume"),
                     autoplay: true,
@@ -1889,7 +1898,6 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
     async appendMessage(message) {
         const targetTab = getMessageRouteId(message);
         if (!isMessageVisibleInTab(message, targetTab)) return;
-        this._playNotification(message);
 
         if (message.isAuthor && this.activeTab !== targetTab) {
             await this._changeTab(targetTab, false);
@@ -1908,14 +1916,15 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         const scrollContainer = this.element.querySelector(".chat-scroll");
 
         const scrollElement = scrollContainer || log;
-        const distanceToBottom = scrollElement.scrollHeight - scrollElement.scrollTop - scrollElement.clientHeight;
-        const isAtBottom = distanceToBottom < 50;
 
         const htmlElement = await this._getMessageElement(message, { fresh: true });
         if (generation !== this._contentGeneration || tabId !== this.activeTab) return;
         if (log !== this.element.querySelector("#custom-chat-log")) return;
         if (game.messages.get(message.id) !== message || !isMessageVisibleInTab(message, tabId)) return;
 
+        // 渲染期間使用者仍可捲動；插入前才判斷是否正在閱讀較早的訊息。
+        const distanceToBottom = scrollElement.scrollHeight - scrollElement.scrollTop - scrollElement.clientHeight;
+        const isAtBottom = distanceToBottom < 50;
         const existing = log.querySelector(`[data-message-id="${message.id}"]`);
         if (existing) existing.replaceWith(htmlElement);
         else log.appendChild(htmlElement);
@@ -1923,17 +1932,14 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         const jumpBtn = this.element.querySelector(".jump-to-bottom");
 
         if (message.isAuthor || isAtBottom) {
-            setTimeout(() => {
-                if (generation !== this._contentGeneration || !scrollElement.isConnected) return;
-                scrollElement.scrollTo({ top: scrollElement.scrollHeight, behavior: "smooth" });
-            }, 0);
+            this._jumpUnreadTab = null;
+            // 同步跟隨，避免連續訊息把尚未完成的自動捲動誤判成閱讀歷史。
+            scrollElement.scrollTo({ top: scrollElement.scrollHeight, behavior: "instant" });
             jumpBtn?.classList.remove("visible", "unread");
         } else {
-            // 否則顯示未讀提示
-            jumpBtn?.classList.add("visible");
-            if (!message.isAuthor) {
-                jumpBtn?.classList.add("unread");
-            }
+            // 已由分頁刷新載入的訊息不重複標記為新訊息。
+            if (!existing) this._jumpUnreadTab = tabId;
+            this._toggleJumpToBottomButton();
         }
     }
 

@@ -86,6 +86,9 @@ Hooks.on("createChatMessage", (message, options, userId) => {
     // Debug用
     // console.log("YCIO Debug | 新訊息原始資料:", message);
 
+    // 音效直接處理，不受內容佇列、視窗渲染狀態或焦點影響。
+    void floatingChatInstance?.playNotification(message);
+
     // 檢查視窗是否已建立且已渲染 (rendered)，避免報錯
     if (floatingChatInstance?.rendered) {
         // 氣泡提示不等待內容 DOM queue，避免歷史載入阻塞即時 OOC 提示。

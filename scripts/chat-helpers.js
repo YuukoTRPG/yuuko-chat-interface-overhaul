@@ -670,13 +670,14 @@ export function applyWindowStyles(element, user) {
  */
 
 /**
- * 判斷訊息是否應該播放通知音效，邏輯：排除自己、檢查路徑、檢查 OOC 設定
+ * 判斷他人的可見新訊息是否應播放音效；不依目前分頁或視窗焦點排除。
  * @param {ChatMessage} message - 訊息物件
  * @returns {boolean} 是否播放
  */
 export function shouldPlayNotification(message) {
     // 不可見或不可讀內容不能形成通知側信道。
     if (!message.visible || !message.isContentVisible || message.isAuthor) return false;
+    if (getMessageRouteId(message) === null) return false;
 
     // 2. 檢查是否有設定音效檔案
     const soundPath = game.settings.get(MODULE_ID, "notificationSoundPath");
