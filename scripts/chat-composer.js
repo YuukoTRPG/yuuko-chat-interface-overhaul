@@ -149,15 +149,15 @@ export class ChatComposer {
             b.addEventListener("click", () => { if (!this.locked && !this.isComposing) void action(); }, { signal });
             toolbar.append(b); return b;
         };
-        const iconButton = (key, icon, action) => {
-            const b = button(key, "", action), i = document.createElement("i");
+        const iconButton = (key, icon, action, visual = true) => {
+            const b = button(key, "", action, visual), i = document.createElement("i");
             i.className = `fas fa-${icon}`; i.setAttribute("aria-hidden", "true"); b.append(i); return b;
         };
         this.markButtons = {};
         for (const [name, label, icon] of [["strong", "Bold", "bold"], ["em", "Italic", "italic"], ["strike", "Strike", "strikethrough"]]) {
             this.markButtons[name] = iconButton(label, icon, () => this.toggleMark(name));
         }
-        this.colorButton = iconButton("Color", "palette", () => this.openColorDialog());
+        this.colorButton = iconButton("Color", "palette", () => this.toggleColorPanel());
         this.colorButton.setAttribute("aria-haspopup", "dialog");
         this.colorButton.setAttribute("aria-expanded", "false");
         this.sizeSelect = document.createElement("select"); this.sizeSelect.setAttribute("aria-label", t("Size")); this.sizeSelect.dataset.visual = "true";
@@ -167,7 +167,7 @@ export class ChatComposer {
         toolbar.append(this.sizeSelect);
         button("Clear", "Tx", () => this.clearMarks());
         button("Emote", "☺", () => this.pickEmote());
-        this.modeButton = button("Mode", "HTML", () => this.switchMode(), false);
+        this.modeButton = iconButton("Mode", "code", () => this.switchMode(), false);
         this.restoreButton = button("Restore", "↺", () => this.restoreRaw(), false);
         this.visual = document.createElement("div"); this.visual.className = "YCIO-composer-visual";
         // Retain the native source control through remounts, including its selection and undo buffer.
@@ -211,7 +211,7 @@ export class ChatComposer {
         this.source.disabled = this.locked;
         for (const el of this.toolbar.querySelectorAll("button,select")) el.disabled = this.locked || (html && el.dataset.visual);
         this.colorButton.disabled ||= this.state.selection.empty;
-        if (this.colorDialog && !this.isColorSelectionCurrent()) this.closeColorDialog(false);
+        if (this.colorPanel && !this.isColorSelectionCurrent()) this.closeColorPanel(false);
         this.modeButton.setAttribute("aria-pressed", String(html));
         this.restoreButton.hidden = this.backup === undefined;
         for (const [name, el] of Object.entries(this.markButtons)) el.setAttribute("aria-pressed", this.markStatus(name));
@@ -220,29 +220,57 @@ export class ChatComposer {
         this.colorButton.title = `${t("Color")}: ${selectedColor === "mixed" ? t("Mixed") : selectedColor || t("Default")}`;
         this.colorButton.style.color = selectedColor && selectedColor !== "mixed" ? selectedColor : "";
     }
-    openColorDialog() {
+    toggleColorPanel() {
+        if (this.colorPanel) { this.closeColorPanel(); return; }
         if (!this.host?.isConnected || !this.view || this.mode !== "visual" || this.locked || this.isComposing
-            || this.state.selection.empty || this.colorDialog) return;
+            || this.state.selection.empty) return;
         this.colorSelection = { generation: this.generation, revision: this.revision, selection: this.state.selection };
-        const dialog = document.createElement("dialog"); dialog.className = "YCIO-composer-color-dialog";
-        dialog.setAttribute("aria-label", t("Color")); this.colorDialog = dialog;
-        const field = document.createElement("label"); field.className = "YCIO-composer-color-field"; field.textContent = t("Color");
-        const input = document.createElement("input"); input.type = "color";
+        const owner = this.host.ownerDocument, win = owner.defaultView;
+        const panel = owner.createElement("div"); panel.className = "YCIO-composer-color-panel";
+        // The top layer avoids clipping by the horizontally scrollable toolbar without making the page inert.
+        panel.popover = "manual"; panel.setAttribute("role", "dialog"); panel.setAttribute("aria-modal", "false");
+        panel.setAttribute("aria-label", t("Color")); this.colorPanel = panel;
+        const field = owner.createElement("label"); field.className = "YCIO-composer-color-field"; field.textContent = t("Color");
+        const input = owner.createElement("input"); input.type = "color";
         input.value = color(game.settings.get(MODULE_ID, "lastUsedTextColor")) || "#444444";
         field.append(input);
-        const actions = document.createElement("div"); actions.className = "YCIO-composer-color-actions";
+        const actions = owner.createElement("div"); actions.className = "YCIO-composer-color-actions";
         this.colorAbort = new AbortController(); const signal = this.colorAbort.signal;
         for (const [key, action] of [["ApplyColor", () => this.applyColor(input.value)],
-            ["RemoveColor", () => this.applyColor(null)], ["Cancel", () => this.closeColorDialog()]]) {
-            const b = document.createElement("button"); b.type = "button"; b.textContent = t(key);
+            ["RemoveColor", () => this.applyColor(null)], ["Cancel", () => this.closeColorPanel()]]) {
+            const b = owner.createElement("button"); b.type = "button"; b.textContent = t(key);
             b.addEventListener("click", action, { signal }); actions.append(b);
         }
-        dialog.append(field, actions);
-        dialog.addEventListener("keydown", event => event.stopPropagation(), { signal });
-        dialog.addEventListener("cancel", event => { event.preventDefault(); this.closeColorDialog(); }, { signal });
-        dialog.addEventListener("close", () => { if (this.colorDialog === dialog) this.closeColorDialog(); }, { signal });
-        this.host.append(dialog); dialog.showModal(); input.focus();
+        panel.append(field, actions);
+        panel.addEventListener("keydown", event => event.stopPropagation(), { signal });
+        panel.addEventListener("toggle", event => {
+            if (event.newState === "closed" && this.colorPanel === panel) this.closeColorPanel(false);
+        }, { signal });
+        const dismissOutside = event => {
+            if (!panel.contains(event.target) && !this.colorButton.contains(event.target)) this.closeColorPanel(false);
+        };
+        owner.addEventListener("pointerdown", dismissOutside, { capture: true, signal });
+        owner.addEventListener("focusin", dismissOutside, { signal });
+        owner.addEventListener("keydown", event => {
+            if (event.key !== "Escape" || event.isComposing) return;
+            event.preventDefault(); event.stopPropagation(); this.closeColorPanel();
+        }, { capture: true, signal });
+        owner.addEventListener("scroll", event => {
+            if (!panel.contains(event.target)) this.closeColorPanel(false);
+        }, { capture: true, signal });
+        win.addEventListener("resize", () => this.closeColorPanel(false), { signal });
+        this.host.append(panel); panel.showPopover(); this.positionColorPanel(); input.focus({ preventScroll: true });
         this.colorButton.setAttribute("aria-expanded", "true");
+    }
+    positionColorPanel() {
+        const panel = this.colorPanel, win = panel.ownerDocument.defaultView;
+        const anchor = this.colorButton.getBoundingClientRect(), box = panel.getBoundingClientRect();
+        const gap = 6, edge = 8;
+        const left = anchor.left + anchor.width / 2 - box.width / 2;
+        const above = anchor.top - box.height - gap;
+        const top = above >= edge ? above : anchor.bottom + gap;
+        panel.style.left = `${Math.max(edge, Math.min(left, win.innerWidth - box.width - edge))}px`;
+        panel.style.top = `${Math.max(edge, Math.min(top, win.innerHeight - box.height - edge))}px`;
     }
     isColorSelectionCurrent() {
         const captured = this.colorSelection;
@@ -251,7 +279,7 @@ export class ChatComposer {
             && !captured.selection.empty && this.state.selection.eq(captured.selection);
     }
     applyColor(value) {
-        if (!this.isColorSelectionCurrent()) { this.closeColorDialog(false); return; }
+        if (!this.isColorSelectionCurrent()) { this.closeColorPanel(false); return; }
         if (value !== null && !color(value)) return;
         const { from, to } = this.colorSelection.selection, type = composerSchema.marks.color;
         const tr = this.state.tr.removeMark(from, to, type);
@@ -259,15 +287,15 @@ export class ChatComposer {
         // Finish at the selection's end without carrying its color into subsequent typing.
         const cursor = TextSelection.near(tr.doc.resolve(to), -1);
         tr.setSelection(cursor).setStoredMarks(type.removeFromSet(cursor.$from.marks()));
-        this.closeColorDialog(false); this.dispatch(tr.scrollIntoView()); this.focus();
+        this.closeColorPanel(false); this.dispatch(tr.scrollIntoView()); this.focus();
         if (value !== null) void game.settings.set(MODULE_ID, "lastUsedTextColor", color(value)).catch(console.error);
     }
-    closeColorDialog(refocus = true) {
-        const focus = refocus && this.isColorSelectionCurrent(), dialog = this.colorDialog;
-        this.colorDialog = null; this.colorSelection = null;
+    closeColorPanel(refocus = true) {
+        const focus = refocus && this.isColorSelectionCurrent(), panel = this.colorPanel;
+        this.colorPanel = null; this.colorSelection = null;
         this.colorAbort?.abort(); this.colorAbort = null;
-        if (dialog?.open) dialog.close();
-        dialog?.remove(); this.colorButton?.setAttribute("aria-expanded", "false");
+        if (panel?.matches(":popover-open")) panel.hidePopover();
+        panel?.remove(); this.colorButton?.setAttribute("aria-expanded", "false");
         if (focus) this.focus();
     }
     markValues(name) {
@@ -440,7 +468,7 @@ export class ChatComposer {
         });
     }
     destroy() {
-        this.closeColorDialog(false); this.toolbar?.remove(); this.toolbar = null; this.toolbarHost = null;
+        this.closeColorPanel(false); this.toolbar?.remove(); this.toolbar = null; this.toolbarHost = null;
         this.abort?.abort(); this.view?.destroy(); this.view = null; this.host = null; this.composing = false;
     }
 }
