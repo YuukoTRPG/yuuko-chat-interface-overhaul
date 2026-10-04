@@ -574,8 +574,19 @@
 /* 頭像選擇器按鈕那一塊 */
 .YCIO-floating-chat-window .speaker-row {
     display: flex;
+    flex-wrap: nowrap;
     gap: 5px;
     align-items: center;
+}
+
+.YCIO-floating-chat-window .speaker-row > button,
+.YCIO-floating-chat-window .speaker-row > .YCIO-quick-roll-wrapper { flex-shrink: 0; }
+.YCIO-floating-chat-window .speaker-row > button { white-space: nowrap; }
+.YCIO-floating-chat-window .YCIO-composer-toolbar-host {
+    margin-left: auto; min-width: 28px; overflow-x: auto; scrollbar-width: thin;
+}
+.YCIO-floating-chat-window .YCIO-composer-toolbar-host .YCIO-composer-toolbar {
+    width: max-content; padding: 0;
 }
 
 .YCIO-floating-chat-window #chat-avatar-btn {
@@ -898,6 +909,7 @@
 /* 身份選擇器樣式 */
 .YCIO-floating-chat-window .speaker-select-wrapper {
     width: 30%;
+    min-width: 70px;
 }
 
 .YCIO-floating-chat-window #chat-speaker-select {
@@ -1728,15 +1740,28 @@ body.YCIO-hide-native-ui #chat-popout {
     }
 }
 .YCIO-composer { flex: 1; min-width: 0; width: 100%; }
-.YCIO-composer [hidden] { display: none !important; }
-.YCIO-composer-toolbar { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; padding: 4px 0; }
-.YCIO-composer-toolbar button { width: auto; min-width: 30px; flex: 0 0 auto; padding: 2px 7px; }
-.YCIO-composer-toolbar select { width: auto; max-width: 100px; }
+.YCIO-composer [hidden], .YCIO-composer-toolbar [hidden] { display: none !important; }
+.YCIO-composer-toolbar { display: flex; flex-wrap: nowrap; gap: 3px; align-items: center; padding: 4px 0; }
+.YCIO-composer > .YCIO-composer-toolbar { overflow-x: auto; scrollbar-width: thin; }
+.YCIO-composer-toolbar button {
+    display: inline-flex; align-items: center; justify-content: center; line-height: 1;
+    width: auto; min-width: 26px; height: 28px; flex: 0 0 auto; padding: 2px 5px;
+}
+.YCIO-composer-toolbar button i { margin: 0; }
+.YCIO-composer-toolbar select { width: auto; max-width: 80px; height: 28px; flex: 0 0 auto; }
 .YCIO-composer-toolbar [aria-pressed="true"] { background: var(--color-warm-2, #a35225); color: white; }
 .YCIO-composer-toolbar [aria-pressed="mixed"] { border-style: dashed; }
-.YCIO-composer :focus-visible { outline: 2px solid var(--color-warm-1, #e88b46); outline-offset: 2px; }
-.YCIO-composer-palette { display: flex; align-items: center; gap: 4px; }
-.YCIO-composer-palette input { width: 42px; }
+.YCIO-composer :focus-visible, .YCIO-composer-toolbar :focus-visible { outline: 2px solid var(--color-warm-1, #e88b46); outline-offset: 2px; }
+.YCIO-composer-color-dialog {
+    width: 290px; max-width: calc(100vw - 24px); padding: 14px; border-radius: 6px;
+    border: 1px solid var(--color-border-light-2, #888); color: var(--color-text-primary, #eee);
+    background: var(--color-cool-5, #222); font: inherit; box-shadow: 0 4px 20px #0008;
+}
+.YCIO-composer-color-dialog::backdrop { background: #0005; }
+.YCIO-composer-color-field { display: flex; align-items: center; gap: 10px; }
+.YCIO-composer-color-field input { flex: 1; min-width: 0; height: 36px; padding: 2px; }
+.YCIO-composer-color-actions { display: flex; gap: 6px; margin-top: 12px; }
+.YCIO-composer-color-actions button { flex: 1; width: auto; padding: 0 8px; white-space: nowrap; }
 .YCIO-composer .ProseMirror, .YCIO-composer-source {
     min-height: 64px; max-height: min(35vh, 300px); overflow-y: auto; padding: 8px;
     width: 100%; border: 1px solid var(--color-border-light-2, #888); border-radius: 4px;
@@ -1745,7 +1770,6 @@ body.YCIO-hide-native-ui #chat-popout {
 .YCIO-composer .ProseMirror { position: relative; overflow-wrap: anywhere; white-space: pre-wrap; white-space: break-spaces; font-variant-ligatures: none; }
 .YCIO-composer .ProseMirror p, .YCIO-floating-chat-window .message-content p { margin: 0; min-height: 1.5em; }
 .YCIO-composer-source { font-family: monospace; resize: vertical; }
-.YCIO-composer-hint { font-size: 0.8em; opacity: 0.8; padding: 3px 0; }
 .YCIO-composer .ProseMirror-selectednode { outline: 2px solid #8cf; }
 .YCIO-composer .ProseMirror-hideselection *::selection { background: transparent; }
 .YCIO-composer .ProseMirror-hideselection { caret-color: transparent; }
@@ -1756,3 +1780,10 @@ body.YCIO-hide-native-ui #chat-popout {
 .YCIO-floating-chat-window .input-wrapper { align-items: flex-end; }
 .YCIO-floating-chat-window #chat-send-btn { flex-shrink: 0; }
 .YCIO-message-editor .form-footer { display: flex; flex-wrap: wrap; gap: 4px; }
+.YCIO-floating-chat-window .chat-input-area { container: YCIO-input / inline-size; }
+@container YCIO-input (max-width: 480px) {
+    .YCIO-floating-chat-window .speaker-row { gap: 3px; }
+    .YCIO-floating-chat-window .speaker-select-wrapper { min-width: 50px; }
+    .YCIO-floating-chat-window #chat-wait-btn { width: 30px; padding: 0; gap: 0; }
+    .YCIO-floating-chat-window .speaker-row #chat-wait-btn :is(.label-idle, .label-active) { display: none; }
+}

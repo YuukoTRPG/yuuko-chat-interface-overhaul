@@ -711,7 +711,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
                         const selection = getSpeakerFromSelection(value, this.activeTab);
                         return selection.valid ? selection.actorDoc || selection.user : null;
                     } });
-                this._composer.mount(host);
+                this._composer.mount(host, this.element.querySelector("[data-composer-toolbar-host]") ?? host);
                 const send = this.element.querySelector("#chat-send-btn");
                 if (send) this._composer.bindSubmit(send, event => this._sendComposer(event));
             }

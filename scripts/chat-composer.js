@@ -1,6 +1,6 @@
 import { MODULE_ID } from "./config.js";
 import { InlineAvatarPicker } from "./avatar-selector.js";
-import { Schema, DOMParser as PMParser, DOMSerializer, EditorState, EditorView,
+import { Schema, DOMParser as PMParser, DOMSerializer, EditorState, EditorView, TextSelection,
     history, undo, redo, keymap, baseKeymap } from "./vendor/prosemirror.js";
 
 const t = key => game.i18n.localize(`YCIO.Composer.${key}`);
@@ -38,7 +38,8 @@ export const composerSchema = new Schema({
         strong: { parseDOM: [{ tag: "b" }, { tag: "strong" }, { style: "font-weight=bold" }], toDOM: () => ["strong", 0] },
         em: { parseDOM: [{ tag: "i" }, { tag: "em" }, { style: "font-style=italic" }], toDOM: () => ["em", 0] },
         strike: { parseDOM: [{ tag: "s" }, { tag: "del" }, { style: "text-decoration=line-through" }], toDOM: () => ["s", 0] },
-        color: { attrs: { value: {} }, parseDOM: [{ style: "color", getAttrs: value => color(value) ? { value: color(value) } : false }],
+        color: { attrs: { value: {} }, inclusive: false,
+            parseDOM: [{ style: "color", getAttrs: value => color(value) ? { value: color(value) } : false }],
             toDOM: mark => ["span", { style: `color:${mark.attrs.value}` }, 0] },
         size: { attrs: { value: {} }, parseDOM: [{ style: "font-size", getAttrs: value => sizes.includes(value) && value ? { value } : false }],
             toDOM: mark => ["span", { style: `font-size:${mark.attrs.value}` }, 0] },
@@ -122,16 +123,18 @@ export class ChatComposer {
             this.notify();
         } else this.updateControls();
     }
-    mount(host) {
-        if (this.host === host && this.view) return;
+    mount(host, toolbarHost = host) {
+        if (this.host === host && this.toolbarHost === toolbarHost && this.view) return;
         const sourceElement = this.source;
         const sourceSelection = sourceElement && { start: sourceElement.selectionStart, end: sourceElement.selectionEnd,
             direction: sourceElement.selectionDirection, scroll: sourceElement.scrollTop };
-        this.destroy(); this.host = host; this.generation = (this.generation ?? 0) + 1;
+        this.destroy(); this.host = host; this.toolbarHost = toolbarHost; this.generation = (this.generation ?? 0) + 1;
         this.submitButtons = new WeakSet();
         this.abort = new AbortController(); const signal = this.abort.signal;
         host.replaceChildren(); host.classList.add("YCIO-composer");
+        if (toolbarHost !== host) toolbarHost.replaceChildren();
         const toolbar = document.createElement("div"); toolbar.className = "YCIO-composer-toolbar";
+        this.toolbar = toolbar;
         toolbar.setAttribute("role", "toolbar"); toolbar.setAttribute("aria-label", t("Formatting"));
         let toolbarComposing = false;
         toolbar.addEventListener("pointerdown", () => { toolbarComposing = this.isComposing; }, { capture: true, signal });
@@ -146,23 +149,17 @@ export class ChatComposer {
             b.addEventListener("click", () => { if (!this.locked && !this.isComposing) void action(); }, { signal });
             toolbar.append(b); return b;
         };
+        const iconButton = (key, icon, action) => {
+            const b = button(key, "", action), i = document.createElement("i");
+            i.className = `fas fa-${icon}`; i.setAttribute("aria-hidden", "true"); b.append(i); return b;
+        };
         this.markButtons = {};
-        for (const [name, label, text] of [["strong", "Bold", "B"], ["em", "Italic", "I"], ["strike", "Strike", "S̶"]]) {
-            this.markButtons[name] = button(label, text, () => this.toggleMark(name));
+        for (const [name, label, icon] of [["strong", "Bold", "bold"], ["em", "Italic", "italic"], ["strike", "Strike", "strikethrough"]]) {
+            this.markButtons[name] = iconButton(label, icon, () => this.toggleMark(name));
         }
-        const colorButton = button("Color", "●", () => { this.palette.hidden = !this.palette.hidden; if (!this.palette.hidden) this.colorInput.focus(); });
-        colorButton.setAttribute("aria-expanded", "false"); this.colorButton = colorButton;
-        this.palette = document.createElement("div"); this.palette.className = "YCIO-composer-palette"; this.palette.hidden = true;
-        this.colorInput = document.createElement("input"); this.colorInput.type = "color";
-        this.colorInput.value = game.settings.get(MODULE_ID, "lastUsedTextColor") || "#444444";
-        this.colorInput.setAttribute("aria-label", t("Color"));
-        this.colorInput.addEventListener("input", () => {
-            this.setMark("color", { value: this.colorInput.value });
-            void game.settings.set(MODULE_ID, "lastUsedTextColor", this.colorInput.value).catch(console.error);
-        }, { signal });
-        const remove = document.createElement("button"); remove.type = "button"; remove.textContent = t("RemoveColor");
-        remove.addEventListener("click", () => { this.setMark("color", null); this.palette.hidden = true; }, { signal });
-        this.palette.append(this.colorInput, remove); toolbar.append(this.palette);
+        this.colorButton = iconButton("Color", "palette", () => this.openColorDialog());
+        this.colorButton.setAttribute("aria-haspopup", "dialog");
+        this.colorButton.setAttribute("aria-expanded", "false");
         this.sizeSelect = document.createElement("select"); this.sizeSelect.setAttribute("aria-label", t("Size")); this.sizeSelect.dataset.visual = "true";
         for (const [i, size] of sizes.entries()) this.sizeSelect.add(new Option(t(`Size${i}`), size));
         this.sizeSelect.add(new Option(t("Mixed"), "mixed")); this.sizeSelect.lastElementChild.disabled = true;
@@ -170,8 +167,6 @@ export class ChatComposer {
         toolbar.append(this.sizeSelect);
         button("Clear", "Tx", () => this.clearMarks());
         button("Emote", "☺", () => this.pickEmote());
-        button("Undo", "↶", () => { undo(this.state, tr => this.dispatch(tr)); this.focus(); });
-        button("Redo", "↷", () => { redo(this.state, tr => this.dispatch(tr)); this.focus(); });
         this.modeButton = button("Mode", "HTML", () => this.switchMode(), false);
         this.restoreButton = button("Restore", "↺", () => this.restoreRaw(), false);
         this.visual = document.createElement("div"); this.visual.className = "YCIO-composer-visual";
@@ -184,8 +179,8 @@ export class ChatComposer {
             this.source.scrollTop = sourceSelection.scroll;
         }
         this.source.addEventListener("input", () => { this.raw = this.source.value; this.notify(); }, { signal });
-        this.hint = document.createElement("div"); this.hint.className = "YCIO-composer-hint"; this.hint.setAttribute("aria-live", "polite");
-        host.append(toolbar, this.visual, this.source, this.hint);
+        toolbarHost.append(toolbar);
+        host.append(this.visual, this.source);
         host.addEventListener("compositionstart", () => { this.composing = true; }, { signal });
         host.addEventListener("compositionend", () => { this.composing = false; }, { signal });
         host.addEventListener("keydown", event => this.keydown(event), { capture: true, signal });
@@ -214,9 +209,9 @@ export class ChatComposer {
         const html = this.mode === "html";
         this.visual.hidden = html; this.source.hidden = !html;
         this.source.disabled = this.locked;
-        for (const el of this.host.querySelectorAll("button,select,input")) el.disabled = this.locked || (html && (el.dataset.visual || this.palette.contains(el)));
-        this.palette.hidden ||= html;
-        this.colorButton.setAttribute("aria-expanded", String(!this.palette.hidden));
+        for (const el of this.toolbar.querySelectorAll("button,select")) el.disabled = this.locked || (html && el.dataset.visual);
+        this.colorButton.disabled ||= this.state.selection.empty;
+        if (this.colorDialog && !this.isColorSelectionCurrent()) this.closeColorDialog(false);
         this.modeButton.setAttribute("aria-pressed", String(html));
         this.restoreButton.hidden = this.backup === undefined;
         for (const [name, el] of Object.entries(this.markButtons)) el.setAttribute("aria-pressed", this.markStatus(name));
@@ -224,7 +219,56 @@ export class ChatComposer {
         const selectedColor = this.markValue("color");
         this.colorButton.title = `${t("Color")}: ${selectedColor === "mixed" ? t("Mixed") : selectedColor || t("Default")}`;
         this.colorButton.style.color = selectedColor && selectedColor !== "mixed" ? selectedColor : "";
-        this.hint.textContent = html ? t("HTMLHint") : this.commands && this.plainText().startsWith("/") ? t("CommandHint") : t("VisualHint");
+    }
+    openColorDialog() {
+        if (!this.host?.isConnected || !this.view || this.mode !== "visual" || this.locked || this.isComposing
+            || this.state.selection.empty || this.colorDialog) return;
+        this.colorSelection = { generation: this.generation, revision: this.revision, selection: this.state.selection };
+        const dialog = document.createElement("dialog"); dialog.className = "YCIO-composer-color-dialog";
+        dialog.setAttribute("aria-label", t("Color")); this.colorDialog = dialog;
+        const field = document.createElement("label"); field.className = "YCIO-composer-color-field"; field.textContent = t("Color");
+        const input = document.createElement("input"); input.type = "color";
+        input.value = color(game.settings.get(MODULE_ID, "lastUsedTextColor")) || "#444444";
+        field.append(input);
+        const actions = document.createElement("div"); actions.className = "YCIO-composer-color-actions";
+        this.colorAbort = new AbortController(); const signal = this.colorAbort.signal;
+        for (const [key, action] of [["ApplyColor", () => this.applyColor(input.value)],
+            ["RemoveColor", () => this.applyColor(null)], ["Cancel", () => this.closeColorDialog()]]) {
+            const b = document.createElement("button"); b.type = "button"; b.textContent = t(key);
+            b.addEventListener("click", action, { signal }); actions.append(b);
+        }
+        dialog.append(field, actions);
+        dialog.addEventListener("keydown", event => event.stopPropagation(), { signal });
+        dialog.addEventListener("cancel", event => { event.preventDefault(); this.closeColorDialog(); }, { signal });
+        dialog.addEventListener("close", () => { if (this.colorDialog === dialog) this.closeColorDialog(); }, { signal });
+        this.host.append(dialog); dialog.showModal(); input.focus();
+        this.colorButton.setAttribute("aria-expanded", "true");
+    }
+    isColorSelectionCurrent() {
+        const captured = this.colorSelection;
+        return !!captured && !!this.host?.isConnected && !!this.view && this.mode === "visual" && !this.locked && !this.isComposing
+            && this.generation === captured.generation && this.revision === captured.revision
+            && !captured.selection.empty && this.state.selection.eq(captured.selection);
+    }
+    applyColor(value) {
+        if (!this.isColorSelectionCurrent()) { this.closeColorDialog(false); return; }
+        if (value !== null && !color(value)) return;
+        const { from, to } = this.colorSelection.selection, type = composerSchema.marks.color;
+        const tr = this.state.tr.removeMark(from, to, type);
+        if (value !== null) tr.addMark(from, to, type.create({ value: color(value) }));
+        // Finish at the selection's end without carrying its color into subsequent typing.
+        const cursor = TextSelection.near(tr.doc.resolve(to), -1);
+        tr.setSelection(cursor).setStoredMarks(type.removeFromSet(cursor.$from.marks()));
+        this.closeColorDialog(false); this.dispatch(tr.scrollIntoView()); this.focus();
+        if (value !== null) void game.settings.set(MODULE_ID, "lastUsedTextColor", color(value)).catch(console.error);
+    }
+    closeColorDialog(refocus = true) {
+        const focus = refocus && this.isColorSelectionCurrent(), dialog = this.colorDialog;
+        this.colorDialog = null; this.colorSelection = null;
+        this.colorAbort?.abort(); this.colorAbort = null;
+        if (dialog?.open) dialog.close();
+        dialog?.remove(); this.colorButton?.setAttribute("aria-expanded", "false");
+        if (focus) this.focus();
     }
     markValues(name) {
         const type = composerSchema.marks[name], values = [];
@@ -314,10 +358,6 @@ export class ChatComposer {
     }
     keydown(event) {
         this.plainPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v";
-        if (event.key === "Escape" && !this.palette.hidden) {
-            event.preventDefault(); event.stopPropagation(); this.palette.hidden = true;
-            this.updateControls(); this.focus(); return;
-        }
         if (event.key !== "Enter" || this.isComposing || event.isComposing || event.keyCode === 229) return;
         if (event.target !== this.source && !this.visual.contains(event.target)) return;
         const modified = event.ctrlKey || event.metaKey;
@@ -400,6 +440,7 @@ export class ChatComposer {
         });
     }
     destroy() {
+        this.closeColorDialog(false); this.toolbar?.remove(); this.toolbar = null; this.toolbarHost = null;
         this.abort?.abort(); this.view?.destroy(); this.view = null; this.host = null; this.composing = false;
     }
 }
