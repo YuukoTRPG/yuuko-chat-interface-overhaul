@@ -250,6 +250,7 @@
       "Italic": "Italic",
       "Strike": "Strikethrough",
       "Color": "Text color",
+      "RecentColors": "Recent colors",
       "ApplyColor": "Apply",
       "RemoveColor": "Remove color",
       "Cancel": "Cancel",

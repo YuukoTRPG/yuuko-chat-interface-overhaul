@@ -250,6 +250,7 @@
       "Italic": "斜体",
       "Strike": "取り消し線",
       "Color": "文字色",
+      "RecentColors": "最近使った色",
       "ApplyColor": "適用",
       "RemoveColor": "色を解除",
       "Cancel": "キャンセル",

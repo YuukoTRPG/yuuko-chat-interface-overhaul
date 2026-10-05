@@ -16,10 +16,15 @@ export function safeComposerURL(value, image = false) {
     } catch { return false; }
 }
 function color(value) {
+    if (typeof value !== "string") return null;
     if (/^#[\da-f]{6}$/i.test(value)) return value.toLowerCase();
     const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(value);
     return rgb && rgb.slice(1).every(n => +n <= 255)
         ? `#${rgb.slice(1).map(n => (+n).toString(16).padStart(2, "0")).join("")}` : null;
+}
+function recentColors() {
+    const saved = game.settings.get(MODULE_ID, "recentTextColors");
+    return Array.isArray(saved) ? [...new Set(saved.map(color).filter(Boolean))].slice(0, 10) : [];
 }
 export const composerSchema = new Schema({
     nodes: {
@@ -236,12 +241,26 @@ export class ChatComposer {
         field.append(input);
         const actions = owner.createElement("div"); actions.className = "YCIO-composer-color-actions";
         this.colorAbort = new AbortController(); const signal = this.colorAbort.signal;
+        panel.append(field);
+        const saved = recentColors();
+        if (saved.length) {
+            const recent = owner.createElement("div"); recent.className = "YCIO-composer-color-recents";
+            recent.setAttribute("role", "group"); recent.setAttribute("aria-label", t("RecentColors"));
+            const label = owner.createElement("span"); label.textContent = t("RecentColors");
+            const swatches = owner.createElement("div"); swatches.className = "YCIO-composer-color-swatches";
+            for (const value of saved) {
+                const b = owner.createElement("button"); b.type = "button"; b.title = value;
+                b.setAttribute("aria-label", value); b.style.backgroundColor = value;
+                b.addEventListener("click", () => { input.value = value; }, { signal }); swatches.append(b);
+            }
+            recent.append(label, swatches); panel.append(recent);
+        }
         for (const [key, action] of [["ApplyColor", () => this.applyColor(input.value)],
             ["RemoveColor", () => this.applyColor(null)], ["Cancel", () => this.closeColorPanel()]]) {
             const b = owner.createElement("button"); b.type = "button"; b.textContent = t(key);
             b.addEventListener("click", action, { signal }); actions.append(b);
         }
-        panel.append(field, actions);
+        panel.append(actions);
         panel.addEventListener("keydown", event => event.stopPropagation(), { signal });
         panel.addEventListener("toggle", event => {
             if (event.newState === "closed" && this.colorPanel === panel) this.closeColorPanel(false);
@@ -288,7 +307,11 @@ export class ChatComposer {
         const cursor = TextSelection.near(tr.doc.resolve(to), -1);
         tr.setSelection(cursor).setStoredMarks(type.removeFromSet(cursor.$from.marks()));
         this.closeColorPanel(false); this.dispatch(tr.scrollIntoView()); this.focus();
-        if (value !== null) void game.settings.set(MODULE_ID, "lastUsedTextColor", color(value)).catch(console.error);
+        if (value !== null) {
+            const applied = color(value), recent = [applied, ...recentColors().filter(previous => previous !== applied)].slice(0, 10);
+            void game.settings.set(MODULE_ID, "recentTextColors", recent).catch(console.error);
+            void game.settings.set(MODULE_ID, "lastUsedTextColor", applied).catch(console.error);
+        }
     }
     closeColorPanel(refocus = true) {
         const focus = refocus && this.isColorSelectionCurrent(), panel = this.colorPanel;

@@ -52,12 +52,18 @@ export function registerSettings() {
         default: {}
     });
 
-    // 6. 文字顏色選擇器最後選的顏色
+    // 6. 文字顏色選擇器：上次套用色彩與最近十色
     game.settings.register(MODULE_ID, "lastUsedTextColor", {
         scope: "client",      // 存在玩家端
         config: false,        // 不顯示在設定選單
         type: String,
         default: "#000000"    // 預設黑色
+    });
+    game.settings.register(MODULE_ID, "recentTextColors", {
+        scope: "client",
+        config: false,
+        type: Array,
+        default: []
     });
 
     // --- 操作設定 ---

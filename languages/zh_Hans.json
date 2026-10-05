@@ -250,6 +250,7 @@
       "Italic": "斜体",
       "Strike": "删除线",
       "Color": "文字颜色",
+      "RecentColors": "最近使用的颜色",
       "ApplyColor": "应用",
       "RemoveColor": "移除颜色",
       "Cancel": "取消",
