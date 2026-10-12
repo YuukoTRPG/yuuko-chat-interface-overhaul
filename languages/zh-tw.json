@@ -178,6 +178,9 @@
       "Edit": "編輯訊息",
       "Content": "訊息內容",
       "Edited": "（已編輯）",
+      "EditedCount": "（已編輯{count}次）",
+      "EditedByOther": "（已由他人編輯）",
+      "EditedByOtherCount": "（已由他人編輯{count}次）",
       "ErrorUpdate": "更新訊息失敗，請重試。",
       "Update": "確認編輯訊息"
     },

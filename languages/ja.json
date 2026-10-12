@@ -178,6 +178,9 @@
             "Edit": "メッセージを編集する",
             "Content": "メッセージ内容",
             "Edited": "（編集済み）",
+            "EditedCount": "（{count}回編集済み）",
+            "EditedByOther": "（他のユーザーが編集済み）",
+            "EditedByOtherCount": "（他のユーザーが{count}回編集済み）",
             "ErrorUpdate": "メッセージの更新に失敗しました。もう一度お試しください。",
             "Update": "編集を確定する"
         },

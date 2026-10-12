@@ -555,7 +555,7 @@
     display: none !important;
 }
 
-.YCIO-message-edited { font-size: 0.8em; opacity: 0.7; margin-right: 0.35em; white-space: nowrap; }
+.YCIO-message-edited { flex: 0 0 auto; align-self: flex-start; margin: 0 0 0 auto; font-size: 0.8em; line-height: 1.2; opacity: 0.7; text-align: right; white-space: nowrap; }
 
 /* 3. 右側內容區域 (包覆原本的 header 和 content) */
 .YCIO-floating-chat-window .message-body {

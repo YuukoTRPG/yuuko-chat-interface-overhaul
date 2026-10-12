@@ -178,6 +178,9 @@
             "Edit": "编辑消息",
             "Content": "消息内容",
             "Edited": "（已编辑）",
+            "EditedCount": "（已编辑{count}次）",
+            "EditedByOther": "（已由他人编辑）",
+            "EditedByOtherCount": "（已由他人编辑{count}次）",
             "ErrorUpdate": "更新消息失败，请重试。",
             "Update": "确认编辑消息"
         },

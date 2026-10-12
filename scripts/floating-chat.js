@@ -2259,7 +2259,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
             indicator.classList.add("active");
         } else {
             indicator.classList.remove("active");
-            indicator.textContent = game.i18n.localize("YCIO.Input.TypingNone");
+            indicator.textContent = "";
         }
     }
 

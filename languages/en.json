@@ -178,6 +178,9 @@
       "Edit": "Edit Message",
       "Content": "Message content",
       "Edited": "(edited)",
+      "EditedCount": "(edited {count} times)",
+      "EditedByOther": "(edited by someone else)",
+      "EditedByOtherCount": "(edited by someone else {count} times)",
       "ErrorUpdate": "Failed to update the message. Please try again.",
       "Update": "Confirm Edit"
     },

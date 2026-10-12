@@ -589,12 +589,17 @@ export function applyMessageTimestampDisplay(message, htmlElement, options = {})
     if (!nativeTimestamp) return element;
 
     let edited = element.querySelector(".YCIO-message-edited");
-    if (message.isContentVisible !== false && message.getFlag?.(MODULE_ID, "edited")) {
+    const editCount = getMessageEditCount(message);
+    if (message.isContentVisible !== false && editCount) {
         if (!edited) {
             edited = document.createElement("span"); edited.className = "YCIO-message-edited";
             nativeTimestamp.before(edited);
         }
-        edited.textContent = game.i18n.localize("YCIO.Editor.Edited");
+        const editorId = message.getFlag?.(MODULE_ID, "lastEditorId");
+        const authorId = message.author?.id ?? message.toObject?.().author;
+        const byOther = typeof editorId === "string" && !!editorId && !!authorId && editorId !== authorId;
+        const label = `YCIO.Editor.${byOther ? "EditedByOther" : "Edited"}${editCount > 1 ? "Count" : ""}`;
+        edited.textContent = editCount > 1 ? game.i18n.format(label, { count: editCount }) : game.i18n.localize(label);
     } else edited?.remove();
 
     if (exportMode) {
@@ -621,6 +626,14 @@ export function applyMessageTimestampDisplay(message, htmlElement, options = {})
         : formatMessageTimestamp(message.timestamp);
     if (displayTimestamp.textContent !== displayText) displayTimestamp.textContent = displayText;
     return element;
+}
+
+/** Unique update IDs survive concurrent saves; legacy edited-only messages count as one. */
+export function getMessageEditCount(message) {
+    const edits = message.getFlag?.(MODULE_ID, "edits");
+    const count = edits && typeof edits === "object" && !Array.isArray(edits)
+        ? Object.values(edits).filter(value => value === true).length : 0;
+    return count || (message.getFlag?.(MODULE_ID, "edited") === true ? 1 : 0);
 }
 
 

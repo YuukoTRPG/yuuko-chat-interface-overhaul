@@ -98,8 +98,21 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
             const content = dirty ? parseInlineAvatars(snapshot.content, this._getTargetDoc()) : current.content;
             // Core may normalize HTML, and later writers may already have updated the live
             // document when this promise resolves. A successful update is authoritative.
-            if (content !== current.content && !await current.update({ content, [`flags.${MODULE_ID}.edited`]: true })) {
-                ui.notifications.warn(label("UpdateCancelled")); return false;
+            if (content !== current.content) {
+                const changes = { content, [`flags.${MODULE_ID}.edited`]: true,
+                    [`flags.${MODULE_ID}.edits.${foundry.utils.randomID()}`]: true,
+                    [`flags.${MODULE_ID}.lastEditorId`]: game.user.id };
+                const edits = current.getFlag?.(MODULE_ID, "edits");
+                const hasRecordedEdits = edits && typeof edits === "object" && !Array.isArray(edits)
+                    && Object.values(edits).some(value => value === true);
+                if (current.getFlag?.(MODULE_ID, "edited") === true && !hasRecordedEdits) {
+                    changes[`flags.${MODULE_ID}.edits.legacy`] = true;
+                }
+                // Keep every operation's editor ID, even if it matches this client's old value.
+                // Merge only the new edit key so simultaneous writers do not lose a count.
+                if (!await current.update(changes, { diff: false, recursive: true })) {
+                    ui.notifications.warn(label("UpdateCancelled")); return false;
+                }
             }
             this._saving = false;
             await this.close({ saved: true }); return true;
