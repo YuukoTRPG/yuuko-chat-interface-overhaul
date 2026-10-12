@@ -555,6 +555,8 @@
     display: none !important;
 }
 
+.YCIO-message-edited { font-size: 0.8em; opacity: 0.7; margin-right: 0.35em; white-space: nowrap; }
+
 /* 3. 右側內容區域 (包覆原本的 header 和 content) */
 .YCIO-floating-chat-window .message-body {
     flex: 1;
@@ -1777,6 +1779,7 @@ body.YCIO-hide-native-ui #chat-popout {
     outline: none; outline-offset: 0; box-shadow: none; border-color: var(--color-warm-1, #e88b46);
 }
 .YCIO-composer .ProseMirror { position: relative; overflow-wrap: anywhere; white-space: pre-wrap; white-space: break-spaces; font-variant-ligatures: none; }
+.YCIO-composer :is(.ProseMirror, .ProseMirror *, .YCIO-composer-source) { cursor: text; }
 .YCIO-composer .ProseMirror p, .YCIO-floating-chat-window .message-content p { margin: 0; min-height: 1.5em; }
 .YCIO-composer-source { font-family: monospace; resize: vertical; }
 .YCIO-composer .ProseMirror-selectednode { outline: 2px solid #8cf; }
@@ -1784,7 +1787,7 @@ body.YCIO-hide-native-ui #chat-popout {
 .YCIO-composer .ProseMirror-hideselection { caret-color: transparent; }
 .YCIO-composer .ProseMirror [draggable][contenteditable=false] { user-select: text; }
 .YCIO-composer img.ProseMirror-separator { display: inline !important; border: none !important; margin: 0 !important; }
-.YCIO-composer img.YCIO-inline-emote, .message-content img.YCIO-inline-emote { display: inline-block; width: auto; height: 1.5em; max-width: 3em; vertical-align: middle; object-fit: contain; border: none; }
+.YCIO-composer img.YCIO-inline-emote, .message-content img.YCIO-inline-emote { display: inline; width: auto; height: auto; max-height: 48px; max-width: 100%; vertical-align: bottom; object-fit: contain; border: none; }
 .YCIO-floating-chat-window .chat-message.YCIO-custom-text-color .message-content :is(p,span,strong,b,em,i,s,del):not([style*="color"]) { color: inherit; }
 .YCIO-floating-chat-window .input-wrapper { align-items: flex-end; }
 .YCIO-floating-chat-window #chat-send-btn { flex-shrink: 0; }

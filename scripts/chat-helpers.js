@@ -3,7 +3,7 @@
  * 用於處理資料格式化、邏輯運算等不涉及 UI 渲染的工作
  */
 
-import { FLAG_SCOPE, FLAG_KEY, MODULE_ID } from "./config.js";
+import { FLAG_SCOPE, MODULE_ID } from "./config.js";
 import { MessageEditor } from "./message-editor.js";
 
 export const UNAVAILABLE_SPEAKER_VALUE = "unavailable";
@@ -125,7 +125,7 @@ export function prepareSpeakerList(activeTabId, preferredValue = null) {
  * 定義右鍵點擊訊息時的功能：公開、隱藏、刪除
  * @returns {Array} 包含選單選項設定的陣列
  */
-export function getChatContextOptions() {
+export function getChatContextOptions({ waitForMessageSync } = {}) {
     return [
         {
             name: "CHAT.RevealMessage",
@@ -175,7 +175,7 @@ export function getChatContextOptions() {
                 const element = li instanceof jQuery ? li[0] : li;
                 const message = game.messages.get(element.dataset.messageId);
                 // 啟動編輯器
-                if (canEditChatMessage(message, element)) new MessageEditor(message).render(true);
+                if (canEditChatMessage(message, element)) new MessageEditor(message, { waitForMessageSync }).render(true);
             }
         },
         {
@@ -588,6 +588,15 @@ export function applyMessageTimestampDisplay(message, htmlElement, options = {})
     const nativeTimestamp = element.querySelector(".message-timestamp:not(.YCIO-message-timestamp)");
     if (!nativeTimestamp) return element;
 
+    let edited = element.querySelector(".YCIO-message-edited");
+    if (message.isContentVisible !== false && message.getFlag?.(MODULE_ID, "edited")) {
+        if (!edited) {
+            edited = document.createElement("span"); edited.className = "YCIO-message-edited";
+            nativeTimestamp.before(edited);
+        }
+        edited.textContent = game.i18n.localize("YCIO.Editor.Edited");
+    } else edited?.remove();
+
     if (exportMode) {
         element.querySelectorAll(".YCIO-message-timestamp").forEach(timestamp => timestamp.remove());
         nativeTimestamp.classList.remove("YCIO-native-message-timestamp");
@@ -772,9 +781,9 @@ export function isSafeOocBubbleTextAttribute(tagName, attributeName, attributeVa
  * 生成打字狀態的 HTML 字串
  * @returns {string|null} 回傳 HTML 字串，若無人打字則回傳 null
  */
-export function generateTypingStatusHTML() {
+export function generateTypingStatusHTML(typingUserIds = new Set()) {
     // 1. 取得正在打字的人
-    const typingUsers = game.users.filter(u => u.active && u.getFlag(FLAG_SCOPE, FLAG_KEY) === true);
+    const typingUsers = game.users.filter(u => u.active && typingUserIds.has(u.id));
 
     // 2. 取得正在「請等一下」的人
     const waitingUsers = game.users.filter(u => u.active && u.getFlag(FLAG_SCOPE, "isWaiting") === true);
@@ -914,6 +923,9 @@ export function getWhisperRecipientsWithoutRoute(message) {
 
 // Qualification evidence comes from the normal message renderer, never an editor preview.
 const editorEligibility = new WeakMap();
+export function hasOpenChatEditor(message) {
+    return [...MessageEditor.instances].some(editor => editor.message.id === message.id);
+}
 const EDITOR_SYSTEM_SELECTORS = ".dice-roll,.roll,.chat-card,.card-draw,.table-draw,.content-link,.roll-card,.roll-result,.dice-result,.dice-total,.inline-roll,.item-card,.midi-chat-card";
 export function recordChatEditorEligibility(message, element, content, flags) {
     // Keep only the qualification result, not every historical message's DOM tree.
@@ -923,6 +935,7 @@ export function recordChatEditorEligibility(message, element, content, flags) {
 /** Reuse the original rendered-content exclusions; never enrich content to edit it. */
 export function canEditChatMessage(message, renderedElement) {
     if (!message?.visible || !message.isContentVisible || !message.canUserModify(game.user, "update")) return false;
+    if (getMessageRouteId(message) === null) return false;
     const evidence = editorEligibility.get(message);
     if (evidence) {
         if (evidence.content !== message.content || evidence.flags !== JSON.stringify(message.flags) || evidence.blocked) return false;

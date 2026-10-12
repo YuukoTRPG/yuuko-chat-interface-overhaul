@@ -5,12 +5,14 @@ const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } = foundry.applicat
 const label = key => game.i18n.localize(`YCIO.Composer.${key}`);
 
 export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
-    constructor(message) {
+    static instances = new Set();
+    constructor(message, { waitForMessageSync } = {}) {
         super({ id: `YCIO-message-editor-${message.id}-${foundry.utils.randomID()}`,
             window: { title: game.i18n.localize("YCIO.Editor.WindowTitle") } });
         this.message = message;
         this._originalContent = message.content;
         this._saving = false;
+        this._waitForMessageSync = waitForMessageSync;
         this._composer = new ChatComposer({ content: message.content,
             onSubmit: event => this._save(event), targetDocument: () => this._getTargetDoc() });
         const saved = game.settings.get(MODULE_ID, "messageEditorPosition");
@@ -54,6 +56,7 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
     _onRender(context, options) {
         super._onRender(context, options);
         this._composer.mount(this.element.querySelector("[data-composer-host]"));
+        MessageEditor.instances.add(this);
         this._composer.bindSubmit(this.element.querySelector("[data-editor-save]"), event => this._save(event));
         this.element.addEventListener("submit", event => event.preventDefault(), { signal: this._composer.abort.signal });
     }
@@ -82,26 +85,21 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
         if (this._saving) return false;
         const snapshot = this._composer.snapshot(event);
         if (!snapshot) return false;
-        const current = game.messages.get(this.message.id);
-        if (!current || current.content !== this._originalContent) {
-            ui.notifications.warn(game.i18n.localize("YCIO.Editor.Conflict")); return false;
-        }
-        if (!this._eligible(current)) { ui.notifications.warn(label("Unavailable")); return false; }
-        if (!this._composer.dirty) { await this.close({ saved: true }); return true; }
-        if (snapshot.empty) { ui.notifications.warn(label("EmptyUpdate")); return false; }
-        const content = parseInlineAvatars(snapshot.content, this._getTargetDoc());
-        if (content === this._originalContent) { await this.close({ saved: true }); return true; }
         this._saving = true; this._composer.setLocked(true);
-        this._submittedContent = content;
         try {
-            const updated = await current.update({ content });
-            const actual = game.messages.get(current.id);
-            if (!updated || !actual || actual.content === this._originalContent) {
+            // Let the normal renderer refresh eligibility after concurrent updates,
+            // including while this editor's message is on a background tab.
+            await this._waitForMessageSync?.();
+            const current = game.messages.get(this.message.id);
+            if (!current || !this._eligible(current)) { ui.notifications.warn(label("Unavailable")); return false; }
+            const dirty = this._composer.dirty;
+            if (dirty && snapshot.empty) { ui.notifications.warn(label("EmptyUpdate")); return false; }
+            this.message = current;
+            const content = dirty ? parseInlineAvatars(snapshot.content, this._getTargetDoc()) : current.content;
+            // Core may normalize HTML, and later writers may already have updated the live
+            // document when this promise resolves. A successful update is authoritative.
+            if (content !== current.content && !await current.update({ content, [`flags.${MODULE_ID}.edited`]: true })) {
                 ui.notifications.warn(label("UpdateCancelled")); return false;
-            }
-            if (actual.content !== content) {
-                // Keep the submitted draft visible; reloading is an explicit user decision.
-                ui.notifications.warn(label("ServerChanged")); return false;
             }
             this._saving = false;
             await this.close({ saved: true }); return true;
@@ -131,6 +129,7 @@ export class MessageEditor extends HandlebarsApplicationMixin(ApplicationV2) {
         return super.close(options);
     }
     _onClose(options) {
+        MessageEditor.instances.delete(this);
         this._closeGeneration = (this._closeGeneration ?? 0) + 1;
         this._composer.destroy(); this._savePositionDebounced?.cancel?.();
         return super._onClose(options);

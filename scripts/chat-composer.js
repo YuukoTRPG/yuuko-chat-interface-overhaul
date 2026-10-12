@@ -1,7 +1,7 @@
 import { MODULE_ID } from "./config.js";
 import { InlineAvatarPicker } from "./avatar-selector.js";
 import { Schema, DOMParser as PMParser, DOMSerializer, EditorState, EditorView, TextSelection,
-    history, undo, redo, keymap, baseKeymap } from "./vendor/prosemirror.js";
+    history, undo, redo, closeHistory, keymap, baseKeymap } from "./vendor/prosemirror.js";
 
 const t = key => game.i18n.localize(`YCIO.Composer.${key}`);
 const sizes = ["0.85em", "", "1.2em", "1.5em", "2em"];
@@ -206,6 +206,16 @@ export class ChatComposer {
                 return true;
             } },
             handlePaste: (_view, event) => this.paste(event) });
+        this.pasteMenu = new foundry.applications.ux.ContextMenu(this.visual, ".ProseMirror", [
+            { name: t("Copy"), icon: '<i class="fas fa-copy"></i>',
+                condition: () => !this.state.selection.empty && !this.isComposing, callback: () => this.copySelection(false) },
+            { name: t("Cut"), icon: '<i class="fas fa-scissors"></i>',
+                condition: () => !this.state.selection.empty && !this.locked && !this.isComposing, callback: () => this.copySelection(true) },
+            { name: t("PastePlain"), icon: '<i class="fas fa-paste"></i>',
+                condition: () => !this.locked && !this.isComposing, callback: () => this.pasteFromClipboard(false) },
+            { name: t("PasteFormatted"), icon: '<i class="fas fa-file-lines"></i>',
+                condition: () => !this.locked && !this.isComposing, callback: () => this.pasteFromClipboard(true) }
+        ], { fixed: true, jQuery: false });
         this.source.addEventListener("drop", event => { if (!this.locked) this.onDrop?.(event); }, { signal });
         this.updateControls();
     }
@@ -351,19 +361,22 @@ export class ChatComposer {
         this.dispatch(tr); this.focus();
     }
     lineBreak() { this.dispatch(this.state.tr.replaceSelectionWith(composerSchema.nodes.hard_break.create()).scrollIntoView()); return true; }
-    insertText(text) {
-        if (this.locked || this.isComposing) return;
+    insertText(text, { plain = false } = {}) {
+        if (this.locked || this.isComposing || !text) return;
         if (this.mode === "html") {
             this.source.setRangeText(text, this.source.selectionStart, this.source.selectionEnd, "end");
             this.raw = this.source.value; this.notify();
         } else {
-            const marks = this.state.storedMarks ?? this.state.selection.$from.marks();
+            const marks = plain ? [] : this.state.storedMarks ?? this.state.selection.$from.marks();
             const nodes = [];
             for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
                 if (i) nodes.push(composerSchema.nodes.hard_break.create());
                 if (line) nodes.push(composerSchema.text(line, marks));
             }
-            this.dispatch(this.state.tr.replaceWith(this.state.selection.from, this.state.selection.to, nodes).scrollIntoView());
+            const tr = this.state.tr.replaceWith(this.state.selection.from, this.state.selection.to, nodes);
+            tr.setSelection(TextSelection.near(tr.doc.resolve(tr.mapping.map(this.state.selection.to)), -1));
+            if (plain) closeHistory(tr).setStoredMarks([]);
+            this.dispatch(tr.scrollIntoView());
         }
         this.focus();
     }
@@ -408,7 +421,9 @@ export class ChatComposer {
         }, { signal });
     }
     keydown(event) {
-        this.plainPaste = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v";
+        if (event.key === "Escape" && this.pendingPaste) {
+            this.pendingPaste = null; event.preventDefault(); event.stopPropagation(); return;
+        }
         if (event.key !== "Enter" || this.isComposing || event.isComposing || event.keyCode === 229) return;
         if (event.target !== this.source && !this.visual.contains(event.target)) return;
         const modified = event.ctrlKey || event.metaKey;
@@ -445,28 +460,81 @@ export class ChatComposer {
         this.source.value = this.raw; this.notify(); this.focus();
     }
     paste(event) {
-        if (this.locked) return true;
-        if (this.plainPaste) { this.plainPaste = false; return false; }
-        const html = event.clipboardData?.getData("text/html");
-        if (!html) return false; // PM handles plain text including Ctrl/Cmd+Shift+V.
         event.preventDefault();
+        const pending = this.pendingPaste; this.pendingPaste = null;
+        if (this.locked || this.isComposing) return true;
+        const text = event.clipboardData?.getData("text/plain") ?? "";
+        const html = pending?.formatted && this.isPasteTargetCurrent(pending)
+            ? event.clipboardData?.getData("text/html") : "";
+        this.pasteContent(text, html);
+        return true;
+    }
+    capturePasteTarget() {
+        return { generation: this.generation, revision: this.revision, selection: this.state.selection };
+    }
+    isPasteTargetCurrent(target) {
+        return !!this.host?.isConnected && !!this.view && this.mode === "visual" && !this.locked && !this.isComposing
+            && this.generation === target.generation && this.revision === target.revision
+            && this.state.selection.eq(target.selection);
+    }
+    async copySelection(cut) {
+        const target = this.capturePasteTarget();
+        if (!this.isPasteTargetCurrent(target) || target.selection.empty) return;
+        const { dom, text } = this.view.serializeForClipboard(target.selection.content());
+        try {
+            await this.host.ownerDocument.defaultView.navigator.clipboard.write([new ClipboardItem({
+                "text/plain": new Blob([text], { type: "text/plain" }),
+                "text/html": new Blob([dom.innerHTML], { type: "text/html" })
+            })]);
+            if (this.isPasteTargetCurrent(target)) {
+                if (cut) this.dispatch(closeHistory(this.state.tr).deleteSelection().scrollIntoView());
+                this.focus();
+            }
+        } catch {
+            if (!this.isPasteTargetCurrent(target)) return;
+            ui.notifications.info(t(cut ? "CutShortcut" : "CopyShortcut")); this.focus();
+        }
+    }
+    async pasteFromClipboard(formatted) {
+        const target = this.capturePasteTarget();
+        if (!this.isPasteTargetCurrent(target)) return;
+        this.pendingPaste = null;
+        const request = this.clipboardRequest = (this.clipboardRequest ?? 0) + 1;
+        try {
+            const clipboard = this.host.ownerDocument.defaultView.navigator.clipboard;
+            let text = "", html = "";
+            if (formatted) {
+                const items = await clipboard.read();
+                const item = items.find(item => item.types.includes("text/html") || item.types.includes("text/plain"));
+                if (item?.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+                if (item?.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+            } else text = await clipboard.readText();
+            if (request === this.clipboardRequest && this.isPasteTargetCurrent(target)) this.pasteContent(text, html);
+        } catch {
+            if (request !== this.clipboardRequest || !this.isPasteTargetCurrent(target)) return;
+            // Native paste events also work on HTTP and when clipboard-read permission is denied.
+            this.pendingPaste = { ...target, formatted };
+            ui.notifications.info(t(formatted ? "PasteFormattedShortcut" : "PastePlainShortcut"));
+            this.focus();
+        }
+    }
+    pasteContent(text, html = "") {
+        if (!html) { this.insertText(text, { plain: true }); return; }
         const root = inert(html).content;
         const hasUnsafe = !!root.querySelector("script,style,iframe,object,embed,svg,math,input,textarea,select,canvas,video,audio");
         const images = [...root.querySelectorAll("img")];
         const losesImage = images.some(img => !img.classList.contains("YCIO-inline-emote") || !safeComposerURL(img.getAttribute("src"), true));
         if (hasUnsafe || losesImage) {
-            const revision = this.revision, generation = this.generation, selection = this.state.selection;
-            const plain = event.clipboardData.getData("text/plain");
+            const target = this.capturePasteTarget();
             void foundry.applications.api.DialogV2.confirm({ window: { title: t("PasteTitle") },
                 content: `<p>${t("PasteWarning")}</p>`, rejectClose: false }).then(accepted => {
-                if (accepted && this.host && this.mode === "visual" && this.revision === revision
-                    && this.generation === generation && this.state.selection.eq(selection) && !this.locked) this.insertText(plain);
+                if (accepted && this.isPasteTargetCurrent(target)) this.insertText(text, { plain: true });
             });
         } else {
             const slice = PMParser.fromSchema(composerSchema).parseSlice(root, { preserveWhitespace: true });
-            this.dispatch(this.state.tr.replaceSelection(slice).scrollIntoView());
+            this.dispatch(closeHistory(this.state.tr).replaceSelection(slice).scrollIntoView());
+            this.focus();
         }
-        return true;
     }
     setLocked(locked) { this.locked = locked; this.view?.setProps({ editable: () => !this.locked }); this.updateControls(); }
     clear(content = "") {
@@ -491,6 +559,8 @@ export class ChatComposer {
         });
     }
     destroy() {
+        if (this.pasteMenu?.element) void this.pasteMenu.close({ animate: false });
+        this.pasteMenu = null; this.pendingPaste = null;
         this.closeColorPanel(false); this.toolbar?.remove(); this.toolbar = null; this.toolbarHost = null;
         this.abort?.abort(); this.view?.destroy(); this.view = null; this.host = null; this.composing = false;
     }

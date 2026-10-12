@@ -3,7 +3,6 @@
  */
 export const MODULE_ID = "yuuko-chat-interface-overhaul"; // 統一名稱
 export const FLAG_SCOPE = MODULE_ID;
-export const FLAG_KEY = "isTyping";
 
 /**
  * 模組設定註冊 (Settings Registration)

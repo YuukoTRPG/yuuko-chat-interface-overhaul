@@ -1,12 +1,13 @@
 /**
  * Yuuko's Chat Interface Overhaul - 懸浮聊天視窗主邏輯
- * 包含：視窗渲染、聊天記錄管理、輸入處理、打字狀態同步(Flags)、右鍵選單
+ * 包含：視窗渲染、聊天記錄管理、輸入處理、暫態打字狀態同步、右鍵選單
  */
 
 import {
     UNAVAILABLE_SPEAKER_VALUE,
     prepareSpeakerList,
     getChatContextOptions,
+    hasOpenChatEditor,
     recordChatEditorEligibility,
     enrichMessageHTML,
     resolveCurrentAvatar,
@@ -30,10 +31,11 @@ import {
 } from "./chat-helpers.js";
 
 import { ChatComposer } from "./chat-composer.js";
+import { ChatTyping } from "./chat-typing.js";
 
 import { createPlainOOCMessage } from "./chat-send.js";
 
-import { FLAG_SCOPE, FLAG_KEY, MODULE_ID } from "./config.js"; // 打字狀態同步常數
+import { FLAG_SCOPE, MODULE_ID } from "./config.js";
 import {
     analyzeSceneChatTabUpdate,
     isSceneChatTabCollapsed,
@@ -144,10 +146,7 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         this._oocBubbleGeneration = 0;
 
         // --- 打字狀態變數 ---
-        this._typingTimeout = null;         // 倒數計時器
-        this._isBroadcastingTyping = false; // 避免重複寫入資料庫
-        this._typingDesired = false;
-        this._typingWrite = Promise.resolve();
+        this._typing = new ChatTyping(() => this._updateTypingDisplay());
         this._isSending = false;
         this._composerRevision = 0;
         this._composerDraft = "";
@@ -815,6 +814,9 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
             this._updateTypingDisplay();
         }
 
+        this._observeChatSize();
+        this._typing.start();
+
         // 啟動或重置捲動檢查計時器 (每 1000ms 檢查一次)
         if (this._scrollCheckInterval) clearInterval(this._scrollCheckInterval);
         this._scrollCheckInterval = setInterval(() => this._toggleJumpToBottomButton(), 1000);
@@ -846,6 +848,10 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
                 if (user.id === game.user.id && ("role" in changes || "name" in changes)) {
                     queueSceneRefresh();
                 }
+            });
+            register("userConnected", (user, connected) => {
+                if (!connected) this._typing.removeUser(user.id);
+                this._updateTypingDisplay();
             });
             register("YCIO_AvatarChanged", () => this._updateAvatarBtnTooltip());
 
@@ -1111,17 +1117,16 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         // An in-flight Core create still needs its nonce removed before cancellation.
         if (this._pendingSpeakerSelection) this._pendingSpeakerSelection.cancelled = true;
         this._clearOocBubble({ removeElement: true });
+        this._chatResizeObserver?.disconnect();
+        this._chatResizeObserver = null; this._chatResizeTarget = null;
         if (this._scrollCheckInterval) clearInterval(this._scrollCheckInterval);
         this._scrollCheckInterval = null;
         if (this._timestampRefreshInterval) clearInterval(this._timestampRefreshInterval);
         this._timestampRefreshInterval = null;
-        if (this._typingTimeout) clearTimeout(this._typingTimeout);
-        this._typingTimeout = null;
+        this._typing?.destroy();
         this._removeQuickRollListener();
         this._programmaticScroll = false;
         this._isLoadingOlder = false;
-        this._isBroadcastingTyping = false;
-        this._typingDesired = false;
 
         this._savePositionDebounced?.cancel?.();
         this._removeCollapsedTabsListeners();
@@ -1136,7 +1141,6 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         this._messageCache.clear();
         this._historyExhausted.clear();
         this._contentGeneration++;
-        void this._setTypingFlag(false);
 
         return super._onClose(options);
     }
@@ -1761,6 +1765,28 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * ============================================
      */
 
+    /** Keep a bottom-pinned log pinned when the composer or window changes height. */
+    _observeChatSize() {
+        const log = this.element?.querySelector(".chat-scroll");
+        if (this._chatResizeTarget === log) return;
+        this._chatResizeObserver?.disconnect();
+        this._chatResizeTarget = log;
+        if (!log) return;
+        let previousHeight = log.clientHeight;
+        this._chatResizeObserver = new ResizeObserver(() => {
+            if (!log.isConnected || this._chatResizeTarget !== log) return;
+            const height = log.clientHeight;
+            if (height === previousHeight) return;
+            // Test against the OLD viewport height: after shrinking, the new geometry
+            // would incorrectly report that a reader at the bottom had scrolled away.
+            const wasAtBottom = log.scrollHeight - log.scrollTop - previousHeight < 50;
+            previousHeight = height;
+            if (wasAtBottom) log.scrollTop = log.scrollHeight;
+            this._toggleJumpToBottomButton();
+        });
+        this._chatResizeObserver.observe(log);
+    }
+
     /**
      * 處理捲動事件
      * 1. 控制「跳至底部」按鈕的顯示/隱藏
@@ -1976,6 +2002,9 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         // 狀況 A: 我沒權限看 (例如被改為私訊)，但它卻在畫面上 -> 移除
         if (!isVisible) {
             if (el) this.deleteMessageFromDOM(message.id);
+            if (hasOpenChatEditor(message) && message.visible && message.isContentVisible && getMessageRouteId(message) !== null) {
+                await this._getMessageElement(message, { fresh: true });
+            }
             return;
         }
 
@@ -2019,9 +2048,11 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
      * @param {Event} event - 鍵盤事件
      */
     _onComposerInput(composer) {
-        this._composerDraft = composer.content;
+        const content = composer.content;
+        const changed = content !== this._composerDraft;
+        this._composerDraft = content;
         this._composerRevision = composer.revision;
-        this._onTypingInput();
+        if (changed) this._onTypingInput();
     }
 
     async _sendComposer(event) {
@@ -2199,82 +2230,36 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
 
     /**
      * ============================================
-     * 8. 打字狀態同步 (Typing Status - Flags)
+     * 8. 暫態打字狀態同步 (Typing Status)
      * ============================================
      */
 
     /**
-     * 監聽輸入事件：控制 Flag 的開啟與關閉
+     * 每次內容變動立即更新，各接收端在停止 2 秒後自行清除。
      */
-    _onTypingInput(event) {
-        if (this._typingTimeout) clearTimeout(this._typingTimeout);
-
-        // 開始輸入：寫入 Flag = true
-        if (!this._isBroadcastingTyping) {
-            this._setTypingFlag(true);
-            this._isBroadcastingTyping = true;
-        }
-
-        // 停止輸入：1.5秒無動作後，Flag = false (unset)
-        this._typingTimeout = setTimeout(() => {
-            this._setTypingFlag(false);
-            this._isBroadcastingTyping = false;
-            this._typingTimeout = null;
-        }, 1500);
-    }
+    _onTypingInput() { this._typing?.input(); }
 
     /**
      * 強制停止打字狀態 (例如按下發送按鈕時)
      */
-    _stopTypingBroadcast() {
-        if (this._typingTimeout) {
-            clearTimeout(this._typingTimeout);
-            this._typingTimeout = null;
-        }
-        if (this._isBroadcastingTyping) {
-            this._setTypingFlag(false);
-            this._isBroadcastingTyping = false;
-        }
-    }
+    _stopTypingBroadcast() { this._typing?.stop(); }
 
     /**
-     * 核心：寫入/刪除 User Flags
-     * @param {boolean} isTyping - 是否正在打字
-     */
-    async _setTypingFlag(isTyping) {
-        this._typingDesired = isTyping;
-        this._typingWrite = this._typingWrite
-            .then(async () => {
-                const desired = this._typingDesired;
-                const current = game.user.getFlag(FLAG_SCOPE, FLAG_KEY) === true;
-                if (current === desired) return;
-                if (desired) await game.user.setFlag(FLAG_SCOPE, FLAG_KEY, true);
-                else await game.user.unsetFlag(FLAG_SCOPE, FLAG_KEY);
-            })
-            .catch(error => console.error("YCIO | 更新輸入狀態失敗:", error));
-        return this._typingWrite;
-    }
-
-    /**
-     * UI 更新：讀取所有人的 Flag 並顯示在畫面上，也包含處理「稍等一下」
+     * UI 更新：合併暫態輸入狀態與「稍等一下」User flag。
      */
     _updateTypingDisplay() {
-        const indicator = this.element.querySelector("#typing-indicator");
+        const indicator = this.element?.querySelector("#typing-indicator");
         if (!indicator) return;
 
         // 呼叫 Helper 取得 HTML
-        const htmlContent = generateTypingStatusHTML();
+        const htmlContent = generateTypingStatusHTML(this._typing?.userIds);
 
         if (htmlContent) {
             indicator.innerHTML = htmlContent;
             indicator.classList.add("active");
         } else {
             indicator.classList.remove("active");
-            setTimeout(() => {
-                if (!indicator.classList.contains("active")) {
-                    indicator.textContent = game.i18n.localize("YCIO.Input.TypingNone");
-                }
-            }, 300);
+            indicator.textContent = game.i18n.localize("YCIO.Input.TypingNone");
         }
     }
 
@@ -2372,7 +2357,11 @@ export class FloatingChat extends HandlebarsApplicationMixin(ApplicationV2) {
         this._closeRenderedContextMenu(this._contextMenu);
         this._contextMenu = null;
         this._contextMenu = this._createContextMenu(
-            () => getChatContextOptions(),
+            () => getChatContextOptions({ waitForMessageSync: async () => {
+                let pending;
+                do { pending = this._contentMutationQueue; await pending; }
+                while (pending !== this._contentMutationQueue);
+            } }),
             ".message",
             {
                 container: element,
