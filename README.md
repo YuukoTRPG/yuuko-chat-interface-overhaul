@@ -14,7 +14,6 @@ https://github.com/user-attachments/assets/663b184d-619a-4c9f-a43c-83436fde18b1
 
 * **Chat Tabs**: Scene-based chat tabs, allowing players to clearly know which scene's conversation is currently taking place.
     * **Recommended Synergy**: Recommended to be used with [Monk's Scene Navigation](https://foundryvtt.com/packages/monks-scene-navigation) for individual player scene visibility permission management, to achieve better tab permission separation. (We can finally have secret little rooms limited to specific players!)
-* **Rich text editor** — Preview bold, italic, strikethrough, font sizes, text colors and inline emotes as you write or edit a message. Paste as plain text by default, paste with formatting from the context menu, or switch to HTML source.
 * **Speaker Avatar Management**: After uploading images, you can select alternative speaker avatars in the module's avatar selector, providing quick avatar switching and the functionality to insert them as inline emotes.
 * **New Text Message Notification**: Includes customizable sound notifications and visual red dot indicators on tabs.
 * **Chat Log Export**: Can export text message log files that are easy to read and save.
@@ -38,7 +37,7 @@ You can install this module using the Manifest URL provided in FVTT.
 
 ## Compatibility
 
-This module supports Foundry VTT v13 and v14. Sending, receiving and editing messages were tested with GM and player clients in Simple World-Building 0.8.2 worlds on 13.351 and 14.370. The 14.371 release changes have been reviewed. In-world testing on that build is still pending.
+This module has only been tested in `Foundry VTT Version 13`, compatibility with other versions is not guaranteed.
 
 For some systems and modules that modify message styling, there may be visual display issues.
 
